@@ -17,23 +17,12 @@ class ScriptRunner {
       speed: 120,
       stepPx: 200,
     };
-    this.setupBridge();
+    this.autoScrollEnabled = false;
     this.loadScripts();
     this.loadHiddenSettings();
     this.loadAutoScrollSettings();
     this.watchSPANavigation();
     this.setupMessageListener();
-  }
-
-  setupBridge() {
-    window.addEventListener("web-customizer-send-telegram", (event) => {
-      if (event.detail) {
-        chrome.runtime.sendMessage({
-          action: "sendTelegram",
-          ...event.detail,
-        });
-      }
-    });
   }
 
   setupMessageListener() {
@@ -117,13 +106,20 @@ class ScriptRunner {
         const scriptKey = `${id}::${currentUrl}`;
 
         if (!this.executedScripts.has(scriptKey)) {
-          this.scheduleExecution(scriptKey, script.code, pattern, script.name, id);
+          this.scheduleExecution(
+            scriptKey,
+            script.code,
+            pattern,
+            script.name,
+            id,
+            script.executionContext,
+          );
         }
       }
     });
   }
 
-  scheduleExecution(scriptKey, code, pattern, name, id) {
+  scheduleExecution(scriptKey, code, pattern, name, id, executionContext) {
     if (this.executedScripts.has(scriptKey)) return;
 
     // Clear pending if any
@@ -135,7 +131,7 @@ class ScriptRunner {
     const execute = () => {
       if (this.executedScripts.has(scriptKey)) return; // guard double-run
       this.executedScripts.add(scriptKey);
-      this.executeScript(code, pattern, name, id);
+      this.executeScript(code, pattern, name, id, executionContext);
     };
 
     if (document.readyState === "loading") {
@@ -197,7 +193,12 @@ class ScriptRunner {
     }
   }
 
-  executeScript(code, pattern, name, id) {
+  executeScript(code, pattern, name, id, executionContext = "main") {
+    if (executionContext === "isolated") {
+      this.executeUserScript(code, id || name);
+      return;
+    }
+
     chrome.runtime.sendMessage(
       { action: "executeScriptInMainWorld", code, scriptId: id || name },
       (response) => {
@@ -217,13 +218,32 @@ class ScriptRunner {
 
   executeUserScript(code, scriptId) {
     try {
-      // Create isolated function to avoid polluting global scope
-      const scriptFunction = new Function(code);
-      scriptFunction();
+      const injectorApi = Object.freeze({
+        request: (request) => this.requestNetwork(scriptId, request),
+      });
+      const scriptFunction = new Function("Injector", code);
+      scriptFunction(injectorApi);
       console.log(`Injector: User script executed: ${scriptId}`);
     } catch (error) {
       console.error(`Injector: Error executing script ${scriptId}:`, error);
     }
+  }
+
+  requestNetwork(scriptId, request) {
+    return new Promise((resolve, reject) => {
+      chrome.runtime.sendMessage(
+        { action: "networkRequest", scriptId, request },
+        (response) => {
+          if (chrome.runtime.lastError) {
+            reject(new Error(chrome.runtime.lastError.message));
+          } else if (response?.success) {
+            resolve(response);
+          } else {
+            reject(new Error(response?.error || "Network request failed"));
+          }
+        },
+      );
+    });
   }
 
   async loadHiddenSettings() {
@@ -324,6 +344,8 @@ class ScriptRunner {
   applyAutoScrollSettings(settings) {
     if (!settings) return;
 
+    this.autoScrollEnabled = Boolean(settings.enabled);
+
     // Merge persisted fields (skip enabled — that one drives start/stop below)
     ["mode", "dir", "speed", "stepPx"].forEach((k) => {
       if (settings[k] !== undefined) this.autoScrollSettings[k] = settings[k];
@@ -344,14 +366,25 @@ class ScriptRunner {
         if (btn) {
           btn.innerHTML = `<span style="font-size: 18px;">⏸</span>`;
           btn.title = "Pause Auto-Scroll";
-          btn.style.background = "linear-gradient(135deg, #ff5a71 0%, #e74860 100%)";
-          btn.style.boxShadow = "0 4px 15px rgba(255, 90, 113, 0.4)";
+          btn.style.background = "#b52b47";
+          btn.style.boxShadow = "0 4px 12px rgba(181, 43, 71, 0.24)";
         }
       }
     } else {
       this.stopAutoScroll();
       this.hideAutoScrollControls();
     }
+  }
+
+  persistAutoScrollSettings() {
+    chrome.runtime.sendMessage({
+      action: "saveAutoScrollSettings",
+      hostname: window.location.hostname,
+      settings: {
+        ...this.autoScrollSettings,
+        enabled: this.autoScrollEnabled,
+      },
+    });
   }
 
   showAutoScrollControls() {
@@ -368,14 +401,13 @@ class ScriptRunner {
       font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
     `;
 
-    // Brand-aligned styles (match the extension popup palette)
-    const RUN_BG = "linear-gradient(135deg, #3dd6f5 0%, #7c6cf8 100%)"; // accent → accent2
-    const RUN_SHADOW = "0 4px 15px rgba(61, 214, 245, 0.35)";
-    const STOP_BG = "linear-gradient(135deg, #ff5a71 0%, #e74860 100%)"; // danger
-    const STOP_SHADOW = "0 4px 15px rgba(255, 90, 113, 0.4)";
-    const GHOST_BG = "rgba(12, 14, 20, 0.9)"; // bg with slight transparency
-    const GHOST_BORDER = "rgba(61, 214, 245, 0.3)";
-    const GHOST_SHADOW = "0 4px 15px rgba(0, 0, 0, 0.35)";
+    const RUN_BG = "#2456c5";
+    const RUN_SHADOW = "0 4px 12px rgba(36, 86, 197, 0.24)";
+    const STOP_BG = "#b52b47";
+    const STOP_SHADOW = "0 4px 12px rgba(181, 43, 71, 0.24)";
+    const GHOST_BG = "#ffffff";
+    const GHOST_BORDER = "rgba(32, 38, 50, 0.22)";
+    const GHOST_SHADOW = "0 3px 10px rgba(32, 38, 50, 0.14)";
 
     // Start/Stop button — primary action (brand gradient when idle, danger when running)
     const startStopBtn = document.createElement("button");
@@ -383,8 +415,8 @@ class ScriptRunner {
     const running = !!this.autoScroller;
     startStopBtn.style.cssText = `
       background: ${running ? STOP_BG : RUN_BG};
-      border: none; border-radius: 50%;
-      color: #080a10; padding: 0; cursor: pointer;
+      border: 1px solid ${running ? STOP_BG : RUN_BG}; border-radius: 8px;
+      color: #ffffff; padding: 0; cursor: pointer;
       font-weight: 700; width: 42px; height: 42px;
       transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.25s, background 0.25s;
       box-shadow: ${running ? STOP_SHADOW : RUN_SHADOW};
@@ -402,14 +434,13 @@ class ScriptRunner {
     settingsBtn.id = "injector-autoscroll-settings";
     settingsBtn.style.cssText = `
       background: ${GHOST_BG};
-      border: 1px solid ${GHOST_BORDER}; border-radius: 50%;
-      color: #3dd6f5; padding: 0; cursor: pointer;
+      border: 1px solid ${GHOST_BORDER}; border-radius: 8px;
+      color: #2456c5; padding: 0; cursor: pointer;
       font-weight: 600; width: 42px; height: 42px;
       transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.25s, border-color 0.25s;
       box-shadow: ${GHOST_SHADOW};
       display: flex; align-items: center; justify-content: center;
       position: relative; overflow: hidden;
-      backdrop-filter: blur(8px);
     `;
     settingsBtn.innerHTML = `<span style="font-size: 16px;">⚙</span>`;
     settingsBtn.title = "Auto-Scroll Settings";
@@ -425,42 +456,23 @@ class ScriptRunner {
       }
     });
 
-    // Add ripple effect
-    const createRipple = (btn, e) => {
-      const ripple = document.createElement('span');
-      const rect = btn.getBoundingClientRect();
-      const size = Math.max(rect.width, rect.height);
-      const x = e.clientX - rect.left - size / 2;
-      const y = e.clientY - rect.top - size / 2;
-      
-      ripple.style.cssText = `
-        position: absolute; border-radius: 50%; background: rgba(255,255,255,0.3);
-        width: ${size}px; height: ${size}px; left: ${x}px; top: ${y}px;
-        transform: scale(0); animation: ripple 0.6s linear;
-        pointer-events: none;
-      `;
-      
-      btn.appendChild(ripple);
-      setTimeout(() => ripple.remove(), 600);
-    };
-
-    // Hover/press feedback — shadow color tracks the button's current state
+    // Hover/press feedback — shadow color tracks the button's current state.
     const shadowFor = (btn, hover) => {
       if (btn === settingsBtn) {
-        return hover ? "0 8px 25px rgba(0, 0, 0, 0.5)" : GHOST_SHADOW;
+        return hover ? "0 5px 14px rgba(32, 38, 50, 0.2)" : GHOST_SHADOW;
       }
       const isRunning = this.autoScroller !== null;
       if (isRunning) {
-        return hover ? "0 8px 25px rgba(255, 90, 113, 0.55)" : STOP_SHADOW;
+        return hover ? "0 5px 14px rgba(181, 43, 71, 0.3)" : STOP_SHADOW;
       }
-      return hover ? "0 8px 25px rgba(61, 214, 245, 0.5)" : RUN_SHADOW;
+      return hover ? "0 5px 14px rgba(36, 86, 197, 0.3)" : RUN_SHADOW;
     };
 
     [startStopBtn, settingsBtn].forEach(btn => {
       btn.addEventListener("mouseenter", () => {
         btn.style.transform = "translateY(-2px) scale(1.04)";
         btn.style.boxShadow = shadowFor(btn, true);
-        if (btn === settingsBtn) btn.style.borderColor = "rgba(61, 214, 245, 0.55)";
+        if (btn === settingsBtn) btn.style.borderColor = "#2456c5";
       });
 
       btn.addEventListener("mouseleave", () => {
@@ -469,9 +481,8 @@ class ScriptRunner {
         if (btn === settingsBtn) btn.style.borderColor = GHOST_BORDER;
       });
 
-      btn.addEventListener("mousedown", (e) => {
+      btn.addEventListener("mousedown", () => {
         btn.style.transform = "translateY(0) scale(0.97)";
-        createRipple(btn, e);
       });
 
       btn.addEventListener("mouseup", () => {
@@ -479,16 +490,8 @@ class ScriptRunner {
       });
     });
 
-    // Add CSS animations
     const style = document.createElement('style');
     style.textContent = `
-      @keyframes ripple {
-        to {
-          transform: scale(4);
-          opacity: 0;
-        }
-      }
-      
       @keyframes slideIn {
         from {
           opacity: 0;
@@ -504,18 +507,6 @@ class ScriptRunner {
         animation: slideIn 0.4s cubic-bezier(0.4, 0, 0.2, 1);
       }
       
-      #injector-autoscroll-controls button::before {
-        content: '';
-        position: absolute;
-        top: 0; left: -100%;
-        width: 100%; height: 100%;
-        background: linear-gradient(90deg, transparent, rgba(255,255,255,0.2), transparent);
-        transition: left 0.5s;
-      }
-      
-      #injector-autoscroll-controls button:hover::before {
-        left: 100%;
-      }
     `;
     document.head.appendChild(style);
 
@@ -543,15 +534,17 @@ class ScriptRunner {
       this.stopAutoScroll();
       btn.innerHTML = `<span style="font-size: 18px;">▶</span>`;
       btn.title = "Start Auto-Scroll";
-      btn.style.background = "linear-gradient(135deg, #3dd6f5 0%, #7c6cf8 100%)";
-      btn.style.boxShadow = "0 4px 15px rgba(61, 214, 245, 0.35)";
+      btn.style.background = "#2456c5";
+      btn.style.borderColor = "#2456c5";
+      btn.style.boxShadow = "0 4px 12px rgba(36, 86, 197, 0.24)";
     } else {
       // Start → switch to danger/running state
       this.startAutoScroll({ ...this.autoScrollSettings });
       btn.innerHTML = `<span style="font-size: 18px;">⏸</span>`;
       btn.title = "Pause Auto-Scroll";
-      btn.style.background = "linear-gradient(135deg, #ff5a71 0%, #e74860 100%)";
-      btn.style.boxShadow = "0 4px 15px rgba(255, 90, 113, 0.4)";
+      btn.style.background = "#b52b47";
+      btn.style.borderColor = "#b52b47";
+      btn.style.boxShadow = "0 4px 12px rgba(181, 43, 71, 0.24)";
     }
   }
 
@@ -559,59 +552,54 @@ class ScriptRunner {
     // Remove existing popup
     this.hideSettingsPopup();
 
-    // Create popup — matches the extension popup's dark surface and brand accents
+    // Create popup — matches the extension popup's light workbench surface.
     const popup = document.createElement("div");
     popup.id = "injector-autoscroll-settings-panel";
+    popup.className = "injector-settings-panel";
     popup.style.cssText = `
       position: fixed; bottom: 80px; right: 20px; z-index: 1000000;
-      background: #0c0e14;
-      border: 1px solid rgba(255, 255, 255, 0.08); border-radius: 12px;
-      padding: 16px; min-width: 280px;
-      box-shadow: 0 20px 50px rgba(0,0,0,0.5), 0 0 60px rgba(61, 214, 245, 0.06);
-      color: #dce3f0;
-      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-      backdrop-filter: blur(12px);
     `;
 
     popup.innerHTML = `
-      <div style="font-weight: 700; margin-bottom: 14px; font-size: 14px; text-align: center; color: #dce3f0; letter-spacing: -0.01em;">
-        Auto-Scroll Settings
-      </div>
+      <header class="injector-settings-header">
+        <span class="injector-settings-kicker">SITE TOOL</span>
+        <strong>Auto-scroll</strong>
+      </header>
 
-      <div style="margin-bottom: 14px;">
-        <div style="font-size: 10px; margin-bottom: 6px; color: #6b7794; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em;">Direction</div>
-        <div style="display: flex; gap: 6px;">
-          <button data-dir="down" class="dir-btn" style="flex: 1; padding: 7px; border: 1px solid rgba(124, 108, 248, 0.45); background: rgba(124, 108, 248, 0.08); color: #7c6cf8; cursor: pointer; font-size: 11.5px; font-weight: 600; border-radius: 7px; transition: all 0.18s;">↓ Down</button>
-          <button data-dir="up" class="dir-btn" style="flex: 1; padding: 7px; border: 1px solid rgba(255,255,255,0.07); background: transparent; color: #dce3f0; cursor: pointer; font-size: 11.5px; font-weight: 600; border-radius: 7px; transition: all 0.18s;">↑ Up</button>
+      <section class="injector-settings-group">
+        <div class="injector-settings-label">Direction</div>
+        <div class="injector-settings-choice injector-settings-choice--two">
+          <button data-dir="down" class="dir-btn">Down</button>
+          <button data-dir="up" class="dir-btn">Up</button>
         </div>
-      </div>
+      </section>
 
-      <div style="margin-bottom: 14px;">
-        <div style="font-size: 10px; margin-bottom: 6px; color: #6b7794; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em;">Mode</div>
-        <div style="display: flex; gap: 5px;">
-          <button data-mode="smooth" class="mode-btn" style="flex: 1; padding: 7px; border: 1px solid rgba(245, 166, 35, 0.45); background: rgba(245, 166, 35, 0.08); color: #f5a623; cursor: pointer; font-size: 11.5px; font-weight: 600; border-radius: 7px; transition: all 0.18s;">Smooth</button>
-          <button data-mode="step" class="mode-btn" style="flex: 1; padding: 7px; border: 1px solid rgba(255,255,255,0.07); background: transparent; color: #dce3f0; cursor: pointer; font-size: 11.5px; font-weight: 600; border-radius: 7px; transition: all 0.18s;">Step</button>
-          <button data-mode="loop" class="mode-btn" style="flex: 1; padding: 7px; border: 1px solid rgba(255,255,255,0.07); background: transparent; color: #dce3f0; cursor: pointer; font-size: 11.5px; font-weight: 600; border-radius: 7px; transition: all 0.18s;">Loop</button>
+      <section class="injector-settings-group">
+        <div class="injector-settings-label">Mode</div>
+        <div class="injector-settings-choice injector-settings-choice--three">
+          <button data-mode="smooth" class="mode-btn">Smooth</button>
+          <button data-mode="step" class="mode-btn">Step</button>
+          <button data-mode="loop" class="mode-btn">Loop</button>
         </div>
-      </div>
+      </section>
 
-      <div style="margin-bottom: 12px;">
-        <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px;">
-          <span style="font-size: 10px; color: #6b7794; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em;">Speed</span>
-          <span style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: #f5a623; font-weight: 700;"><span id="speed-value">120</span> px/s</span>
+      <section class="injector-settings-group injector-settings-range-group">
+        <div class="injector-settings-range-heading">
+          <span class="injector-settings-label">Speed</span>
+          <output><span id="speed-value">120</span> px/s</output>
         </div>
-        <input type="range" id="speed-slider" min="10" max="800" value="120" style="width: 100%; height: 4px; background: rgba(255,255,255,0.06); border-radius: 2px; outline: none; -webkit-appearance: none;">
-      </div>
+        <input type="range" id="speed-slider" min="10" max="800" value="120">
+      </section>
 
-      <div id="step-row" style="margin-bottom: 14px; transition: opacity 0.2s;">
-        <div style="display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 6px;">
-          <span style="font-size: 10px; color: #6b7794; font-weight: 600; text-transform: uppercase; letter-spacing: 0.08em;">Step Size <span id="step-hint" style="text-transform: none; letter-spacing: 0; color: #4e5870; font-weight: 500;"></span></span>
-          <span style="font-family: 'JetBrains Mono', monospace; font-size: 11.5px; color: #7c6cf8; font-weight: 700;"><span id="step-value">200</span> px</span>
+      <section id="step-row" class="injector-settings-group injector-settings-range-group">
+        <div class="injector-settings-range-heading">
+          <span class="injector-settings-label">Step size <span id="step-hint"></span></span>
+          <output><span id="step-value">200</span> px</output>
         </div>
-        <input type="range" id="step-slider" min="50" max="1000" value="200" style="width: 100%; height: 4px; background: rgba(255,255,255,0.06); border-radius: 2px; outline: none; -webkit-appearance: none;">
-      </div>
+        <input type="range" id="step-slider" min="50" max="1000" value="200">
+      </section>
 
-      <button id="close-settings" style="width: 100%; padding: 8px; background: transparent; border: 1px solid rgba(255, 255, 255, 0.07); color: #dce3f0; cursor: pointer; font-size: 12px; font-weight: 600; border-radius: 7px; transition: all 0.18s;">Close</button>
+      <button id="close-settings" class="injector-settings-close">Close</button>
     `;
 
     document.body.appendChild(popup);
@@ -629,19 +617,19 @@ class ScriptRunner {
     // Style palettes — match the popup's "quiet" active treatment:
     // subtle bg tint + colored border + colored text (not full gradient fill).
     const DIR_ACTIVE = {
-      background: "rgba(124, 108, 248, 0.08)",
-      borderColor: "rgba(124, 108, 248, 0.45)",
-      color: "#7c6cf8",
+      background: "#eef3ff",
+      borderColor: "#2456c5",
+      color: "#2456c5",
     };
     const MODE_ACTIVE = {
-      background: "rgba(245, 166, 35, 0.08)",
-      borderColor: "rgba(245, 166, 35, 0.45)",
-      color: "#f5a623",
+      background: "#eef3ff",
+      borderColor: "#2456c5",
+      color: "#2456c5",
     };
     const INACTIVE = {
-      background: "transparent",
-      borderColor: "rgba(255, 255, 255, 0.07)",
-      color: "#dce3f0",
+      background: "#ffffff",
+      borderColor: "rgba(32, 38, 50, 0.14)",
+      color: "#202632",
     };
     const applyStyle = (el, s) => {
       el.style.background = s.background;
@@ -686,6 +674,7 @@ class ScriptRunner {
         if (this.autoScroller) {
           this.autoScroller.dir = settings.dir;
         }
+        this.persistAutoScrollSettings();
       });
     });
 
@@ -702,6 +691,7 @@ class ScriptRunner {
         if (this.autoScroller) {
           this.autoScroller.update({ mode: settings.mode });
         }
+        this.persistAutoScrollSettings();
       });
     });
 
@@ -712,7 +702,7 @@ class ScriptRunner {
       const min = +input.min || 0;
       const max = +input.max || 100;
       const pct = ((+input.value - min) / (max - min)) * 100;
-      const idle = "rgba(255, 255, 255, 0.06)";
+      const idle = "#eef1f6";
       input.style.background = `linear-gradient(to right, ${fillColor} 0%, ${fillColor} ${pct}%, ${idle} ${pct}%, ${idle} 100%)`;
     };
 
@@ -720,72 +710,181 @@ class ScriptRunner {
     const speedValue = popup.querySelector("#speed-value");
     speedSlider.value = settings.speed;
     speedValue.textContent = settings.speed;
-    paintTrack(speedSlider, "#f5a623");
+    paintTrack(speedSlider, "#2456c5");
     speedSlider.addEventListener("input", () => {
       settings.speed = parseInt(speedSlider.value);
       speedValue.textContent = settings.speed;
-      paintTrack(speedSlider, "#f5a623");
+      paintTrack(speedSlider, "#2456c5");
       if (this.autoScroller) {
         this.autoScroller.speed = settings.speed;
       }
     });
+    speedSlider.addEventListener("change", () => this.persistAutoScrollSettings());
 
     const stepSlider = popup.querySelector("#step-slider");
     const stepValue = popup.querySelector("#step-value");
     stepSlider.value = settings.stepPx;
     stepValue.textContent = settings.stepPx;
-    paintTrack(stepSlider, "#7c6cf8");
+    paintTrack(stepSlider, "#2456c5");
     stepSlider.addEventListener("input", () => {
       settings.stepPx = parseInt(stepSlider.value);
       stepValue.textContent = settings.stepPx;
-      paintTrack(stepSlider, "#7c6cf8");
+      paintTrack(stepSlider, "#2456c5");
       if (this.autoScroller) {
         this.autoScroller.stepPx = settings.stepPx;
       }
     });
+    stepSlider.addEventListener("change", () => this.persistAutoScrollSettings());
 
-    // Add slider styling
+    // Keep injected UI isolated from the host page's CSS.
     const style = document.createElement('style');
     style.textContent = `
+      #injector-autoscroll-settings-panel {
+        background: #ffffff;
+        border: 1px solid rgba(32, 38, 50, 0.18);
+        border-radius: 8px;
+        box-shadow: 0 12px 28px rgba(32, 38, 50, 0.18);
+        color: #202632;
+        font-family: Inter, Arial, sans-serif;
+        min-width: 288px;
+        padding: 0;
+      }
+      #injector-autoscroll-settings-panel .injector-settings-header {
+        align-items: baseline;
+        border-bottom: 1px solid rgba(32, 38, 50, 0.14);
+        display: flex;
+        gap: 10px;
+        padding: 14px 16px 12px;
+      }
+      #injector-autoscroll-settings-panel .injector-settings-header strong {
+        font-family: "Space Grotesk", Arial, sans-serif;
+        font-size: 15px;
+        line-height: 1;
+      }
+      #injector-autoscroll-settings-panel .injector-settings-kicker,
+      #injector-autoscroll-settings-panel .injector-settings-label {
+        color: #687386;
+        font-family: "JetBrains Mono", monospace;
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.06em;
+        text-transform: uppercase;
+      }
+      #injector-autoscroll-settings-panel .injector-settings-kicker { color: #2456c5; }
+      #injector-autoscroll-settings-panel .injector-settings-group {
+        margin: 0 16px;
+        padding: 14px 0;
+      }
+      #injector-autoscroll-settings-panel .injector-settings-group + .injector-settings-group {
+        border-top: 1px solid rgba(32, 38, 50, 0.1);
+      }
+      #injector-autoscroll-settings-panel .injector-settings-choice {
+        display: grid;
+        gap: 6px;
+        margin-top: 8px;
+      }
+      #injector-autoscroll-settings-panel .injector-settings-choice--two { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+      #injector-autoscroll-settings-panel .injector-settings-choice--three { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+      #injector-autoscroll-settings-panel .dir-btn,
+      #injector-autoscroll-settings-panel .mode-btn,
+      #injector-autoscroll-settings-panel .injector-settings-close {
+        background: #ffffff;
+        border: 1px solid rgba(32, 38, 50, 0.16);
+        border-radius: 6px;
+        color: #202632;
+        cursor: pointer;
+        font: 600 12px Inter, Arial, sans-serif;
+        min-height: 34px;
+        padding: 7px 8px;
+      }
+      #injector-autoscroll-settings-panel .dir-btn:focus-visible,
+      #injector-autoscroll-settings-panel .mode-btn:focus-visible,
+      #injector-autoscroll-settings-panel .injector-settings-close:focus-visible,
+      #injector-autoscroll-settings-panel input:focus-visible {
+        outline: 2px solid #2456c5;
+        outline-offset: 2px;
+      }
+      #injector-autoscroll-settings-panel .injector-settings-range-heading {
+        align-items: baseline;
+        display: flex;
+        justify-content: space-between;
+      }
+      #injector-autoscroll-settings-panel output {
+        color: #2456c5;
+        font-family: "JetBrains Mono", monospace;
+        font-size: 12px;
+        font-weight: 600;
+      }
+      #injector-autoscroll-settings-panel input[type="range"] {
+        appearance: none;
+        background: #eef1f6;
+        border-radius: 2px;
+        cursor: pointer;
+        display: block;
+        height: 4px;
+        margin-top: 12px;
+        outline: none;
+        width: 100%;
+      }
+      #injector-autoscroll-settings-panel #step-hint {
+        color: #687386;
+        font-family: Inter, Arial, sans-serif;
+        font-size: 10px;
+        font-weight: 400;
+        letter-spacing: 0;
+        text-transform: none;
+      }
+      #injector-autoscroll-settings-panel .injector-settings-close {
+        margin: 2px 16px 16px;
+        width: calc(100% - 32px);
+      }
+      @media (hover: hover) and (pointer: fine) {
+        #injector-autoscroll-settings-panel .dir-btn:hover,
+        #injector-autoscroll-settings-panel .mode-btn:hover,
+        #injector-autoscroll-settings-panel .injector-settings-close:hover {
+          background: #eef3ff;
+          border-color: #2456c5;
+          color: #2456c5;
+        }
+      }
       #injector-autoscroll-settings-panel input[type="range"]::-webkit-slider-thumb {
         -webkit-appearance: none;
         appearance: none;
         width: 14px;
         height: 14px;
-        background: #f5a623;
+        background: #2456c5;
         cursor: pointer;
         border-radius: 50%;
-        box-shadow: 0 0 8px rgba(245, 166, 35, 0.5);
+        box-shadow: 0 0 0 2px #ffffff, 0 0 0 3px #2456c5;
         transition: box-shadow 0.18s, transform 0.18s;
       }
       #injector-autoscroll-settings-panel input[type="range"]::-webkit-slider-thumb:hover {
-        box-shadow: 0 0 12px rgba(245, 166, 35, 0.8);
-        transform: scale(1.1);
+        box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #2456c5;
       }
       #injector-autoscroll-settings-panel input[type="range"]::-moz-range-thumb {
         width: 14px;
         height: 14px;
-        background: #f5a623;
+        background: #2456c5;
         cursor: pointer;
         border-radius: 50%;
         border: none;
-        box-shadow: 0 0 8px rgba(245, 166, 35, 0.5);
+        box-shadow: 0 0 0 2px #ffffff, 0 0 0 3px #2456c5;
       }
       #injector-autoscroll-settings-panel #step-slider::-webkit-slider-thumb {
-        background: #7c6cf8;
-        box-shadow: 0 0 8px rgba(124, 108, 248, 0.5);
+        background: #2456c5;
+        box-shadow: 0 0 0 2px #ffffff, 0 0 0 3px #2456c5;
       }
       #injector-autoscroll-settings-panel #step-slider::-webkit-slider-thumb:hover {
-        box-shadow: 0 0 12px rgba(124, 108, 248, 0.8);
+        box-shadow: 0 0 0 2px #ffffff, 0 0 0 4px #2456c5;
       }
       #injector-autoscroll-settings-panel #step-slider::-moz-range-thumb {
-        background: #7c6cf8;
-        box-shadow: 0 0 8px rgba(124, 108, 248, 0.5);
+        background: #2456c5;
+        box-shadow: 0 0 0 2px #ffffff, 0 0 0 3px #2456c5;
       }
       #injector-autoscroll-settings-panel #close-settings:hover {
-        border-color: rgba(61, 214, 245, 0.4);
-        color: #3dd6f5;
-        background: rgba(61, 214, 245, 0.05);
+        border-color: #2456c5;
+        color: #2456c5;
+        background: #eef3ff;
       }
     `;
     document.head.appendChild(style);
@@ -1014,11 +1113,10 @@ class AutoScroller {
     indicator.style.cssText = `
       position: fixed; top: 50%; right: 20px; z-index: 999999;
       transform: translateY(-50%);
-      background: rgba(12, 14, 20, 0.92); border: 1px solid rgba(61, 214, 245, 0.4); border-radius: 50%;
+      background: #ffffff; border: 1px solid #2456c5; border-radius: 8px;
       width: 36px; height: 36px; display: flex; align-items: center; justify-content: center;
-      color: #3dd6f5; font-size: 15px; cursor: pointer;
-      box-shadow: 0 4px 16px rgba(0, 0, 0, 0.4), 0 0 12px rgba(61, 214, 245, 0.15);
-      backdrop-filter: blur(8px);
+      color: #2456c5; font-size: 15px; cursor: pointer;
+      box-shadow: 0 3px 10px rgba(32, 38, 50, 0.14);
       transition: all 0.25s ease;
     `;
     indicator.innerHTML = this.dir === 'down' ? '↓' : '↑';
@@ -1030,8 +1128,8 @@ class AutoScroller {
     mouseIndicator.style.cssText = `
       position: fixed; top: 50%; left: 50%; z-index: 999998;
       transform: translate(-50%, -50%);
-      width: 20px; height: 20px; border: 2px solid #ff5a71; border-radius: 50%;
-      background: rgba(255, 90, 113, 0.1); pointer-events: none;
+      width: 20px; height: 20px; border: 2px solid #b52b47; border-radius: 50%;
+      background: rgba(181, 43, 71, 0.1); pointer-events: none;
       animation: pulse 2s infinite;
     `;
     mouseIndicator.innerHTML = '';

@@ -2,7 +2,7 @@
 
 > Automatically run JavaScript on any website — free, open-source, no Chrome Web Store required.
 
-![Version](https://img.shields.io/badge/version-2.0.2-3dd6f5?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.1.1-3dd6f5?style=flat-square)
 ![License](https://img.shields.io/badge/license-MIT-7c6cf8?style=flat-square)
 ![Manifest](https://img.shields.io/badge/manifest-v3-2dd4a0?style=flat-square)
 ![Price](https://img.shields.io/badge/price-free-f5a623?style=flat-square)
@@ -11,26 +11,26 @@
 
 ## Introduction
 
-**Injector** is a Chrome extension that allows you to automatically run any JavaScript code whenever you open a specific website. Use it to hide ads, auto-fill forms, monitor prices, receive Telegram notifications — and much more.
+**Injector** is a Chrome extension that automatically runs JavaScript whenever you open a matching website. Use it to hide elements, automate page tasks, monitor content, or send data to approved API endpoints and webhooks.
 
 🌐 **Visit our landing page:** [injector.thuandv.top](https://injector.thuandv.top)
 
-No programming knowledge required. The extension includes 20+ ready-to-use templates and integrated prompts to help you get custom scripts written by ChatGPT.
+No programming knowledge required. The extension includes 6 maintained templates across 5 categories and integrated prompts to help you get custom scripts written by ChatGPT.
 
 ## Features
 
 - **Auto-inject Scripts** — Scripts automatically run when pages load, supporting URL patterns with wildcard `*`
-- **20+ Templates** — Ready to use without coding: remove ads, dark mode, price monitoring, clean YouTube/Facebook/Twitter...
+- **6 Maintained Templates** — Ready to use without coding: block new windows, download images, save Douyin videos, back up local storage, and demonstrate an approved API request
 - **AI-assisted** — Built-in prompt templates to get ChatGPT/Gemini to write scripts according to your requirements
 - **Hide Elements** — Hide elements by CSS selector directly from popup, no coding required
-- **Telegram Notifications** — Receive phone notifications when prices change or content updates
+- **Approved API Requests** — Isolated scripts can send requests to per-script approved endpoints with a URL, method, headers, and body. Use this for webhooks, Telegram, or your own API.
 - **SPA Support** — Automatically detects URL changes in React/Vue/Next.js and re-runs scripts at the right time
 - **Export/Import** — Backup all scripts to JSON, easily transfer to another machine
 - **CSP Bypass** — Uses nonce stealing technique to run scripts on pages with strict Content Security Policy
 
 ## Installation
 
-Since the extension is not available on Chrome Web Store (Google charges $5 developer fee), install it manually in 4 steps:
+Injector is currently distributed directly through GitHub. Install it manually in 4 steps:
 
 ### Step 1 — Download
 
@@ -58,14 +58,14 @@ The ⚡ icon will appear on your toolbar — installation complete.
 
 ### Using ready-made templates
 
-1. Click the ⚡ icon on the toolbar → **Manage All Scripts**
-2. Go to the **📋 Templates** tab, select the appropriate template
-3. Fill in **URL Pattern** — which pages you want the script to run on (e.g., `*.youtube.com`)
-4. Click **＋ Add Script** → reload the page and you're done
+1. Click the Injector icon on the toolbar, then select **Manage all scripts**
+2. Open **Templates** and select the appropriate template
+3. Select **Use Template**, then fill in **URL Pattern** (for example, `*.youtube.com`)
+4. Select **Add Script**, then reload the matching page
 
 ### Writing scripts with AI
 
-1. Go to the **📖 Guide** tab in the Options page
+1. Go to the **Guide** page in the Options screen
 2. Copy one of the **sample prompts** according to the type of task you want to do
 3. Paste into ChatGPT, describe your requirements → get the code
 4. Create a new script, paste the code, fill in URL Pattern → save
@@ -81,7 +81,7 @@ The ⚡ icon will appear on your toolbar — installation complete.
 
 ## Security Warning
 
-JavaScript scripts can **read all content on the page**, including passwords, cookies, and banking information.
+JavaScript scripts can access page content and JavaScript-accessible browser storage on sites where you enable them. They cannot read `HttpOnly` cookies, but still require the same care as any code you run in your browser.
 
 - **Do not** paste code from strangers sent via social media, Zalo, Telegram
 - **Do not** run scripts on banking, e-wallet, or important login pages

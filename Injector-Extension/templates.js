@@ -19,10 +19,32 @@ const SCRIPT_TEMPLATES = {
     code: `(function blockNewWindows() {
   'use strict';
 
+  // Injector re-runs scripts on SPA URL changes — window.open has already
+  // been locked down (configurable:false) by the first run, so redefining
+  // it a second time throws. Just no-op on subsequent runs: the
+  // MutationObserver and document-level click listeners set up below stay
+  // attached across SPA navigations without needing to run again.
+  if (window.__injectorBlockNewWindows) return;
+
   const log = (...args) => console.log('[Injector]', ...args);
 
+  // ── 0. Allowlist: URLs matching these patterns still open a REAL new
+  // tab instead of being redirected in-page. Empty by default — this is
+  // a pure "block ad popups" tool now, so nothing needs an exception.
+  // Add a regex here later if some specific site/flow genuinely needs a
+  // real new tab (e.g. "open image in new tab" you trust).
+  // ── ────────────────────────────────────────────────────────────────
+  const ALLOW_OPEN_PATTERNS = [];
+
+  const nativeWindowOpen = window.open ? window.open.bind(window) : null;
+
   // ── 1. Hard override window.open ──
-  const blockOpen = function(url) {
+  const blockOpen = function (url, ...rest) {
+    if (typeof url === 'string' && ALLOW_OPEN_PATTERNS.some((re) => re.test(url))) {
+      log('Allowed window.open (matches allowlist):', url);
+      return nativeWindowOpen ? nativeWindowOpen(url, ...rest) : null;
+    }
+
     log('Blocked window.open:', url);
     if (url && url !== 'about:blank' && !/^javascript:/i.test(url)) {
       location.href = url;
@@ -40,13 +62,13 @@ const SCRIPT_TEMPLATES = {
     window.open = blockOpen;
   }
 
-  // Backup: also block self / top / parent
-  ['self', 'top', 'parent'].forEach(obj => {
-    try {
-      if (window[obj]) {
-        window[obj].open = blockOpen;
-      }
-    } catch {}
+  // Backup: same-origin top/parent frames may have their own window.open
+  // (cross-origin ones will throw on access — caught and ignored). No
+  // need to also patch self: it's the same window object already
+  // locked above, re-patching it would just throw and do nothing.
+  [window.top, window.parent].forEach((w) => {
+    if (!w || w === window) return;
+    try { w.open = blockOpen; } catch (e) {}
   });
 
   // ── 2. Fix all link targets ──
@@ -64,7 +86,7 @@ const SCRIPT_TEMPLATES = {
   fixLinks();
 
   // ── 3. MutationObserver ──
-  new MutationObserver(mutations => {
+  new MutationObserver((mutations) => {
     for (const m of mutations) {
       for (const n of m.addedNodes) {
         if (n.nodeType !== 1) continue;
@@ -74,10 +96,14 @@ const SCRIPT_TEMPLATES = {
     }
   }).observe(document.documentElement, {
     childList: true,
-    subtree: true
+    subtree: true,
   });
 
   // ── 4. Block click hijack ──
+  // Note: this only affects target="_blank" navigation. Middle-click and
+  // Ctrl/Cmd+click always open a new tab regardless of the target
+  // attribute — that's native browser behaviour the user explicitly
+  // chose, not a site-triggered popup, so it's intentionally left alone.
   const intercept = (e) => {
     const a = e.target?.closest?.('a');
 
@@ -89,1071 +115,24 @@ const SCRIPT_TEMPLATES = {
     }
   };
 
-  ['click', 'mousedown', 'pointerdown'].forEach(evt => {
+  ['click', 'mousedown', 'pointerdown'].forEach((evt) => {
     document.addEventListener(evt, intercept, {
       capture: true,
-      passive: false // ⚠️ important
+      passive: false, // ⚠️ important
     });
   });
 
   // ── 5. Override click() ──
   const _click = HTMLElement.prototype.click;
-  HTMLElement.prototype.click = function() {
+  HTMLElement.prototype.click = function () {
     if (this.tagName === 'A') {
       fixLink(this);
     }
     return _click.apply(this, arguments);
   };
 
+  window.__injectorBlockNewWindows = true;
   log('Block active (strong mode)');
-})();`,
-  },
-
-  removePaywall: {
-    name: "Remove Paywall & Overlay",
-    description:
-      "Remove paywall, subscription overlay, content-blocking popup and restore scroll.",
-    category: "🧹 DOM Cleanup",
-    code: `(function removePaywall() {
-  const overlaySelectors = [
-    '[class*="paywall"]', '[class*="pay-wall"]',
-    '[class*="subscription"]', '[id*="paywall"]',
-    '[class*="overlay"]', '[id*="overlay"]',
-    '[class*="modal-backdrop"]', '[class*="blur-overlay"]',
-    '[class*="article-locked"]', '[class*="content-gate"]',
-    '[class*="cookie-banner"]', '[id*="cookie"]',
-    '[class*="newsletter-popup"]', '[class*="signup-wall"]',
-  ];
-
-  overlaySelectors.forEach(sel => {
-    document.querySelectorAll(sel).forEach(el => el.remove());
-  });
-
-  // Restore scroll
-  const restore = (el) => {
-    el.style.overflow   = '';
-    el.style.overflowY  = '';
-    el.style.position   = '';
-    el.style.maxHeight  = '';
-  };
-  restore(document.body);
-  restore(document.documentElement);
-
-  // Remove common scroll-blocking classes
-  ['modal-open', 'overflow-hidden', 'noscroll', 'no-scroll', 'body-locked']
-    .forEach(c => document.body.classList.remove(c));
-
-  // Restore blurred/obscured content
-  document.querySelectorAll('[class*="blur"], [style*="blur"]').forEach(el => {
-    el.style.filter = '';
-    el.style.webkitFilter = '';
-  });
-
-  console.log('[Injector] Paywall removed, scroll restored');
-})();`,
-  },
-
-  removeStickyHeaders: {
-    name: "Remove Sticky Headers & Floating Bars",
-    description:
-      "Remove sticky header/footer bars that obscure content when scrolling.",
-    category: "🧹 DOM Cleanup",
-    code: `(function removeStickyBars() {
-  let removed = 0;
-
-  document.querySelectorAll('*').forEach(el => {
-    const style = window.getComputedStyle(el);
-    const pos   = style.position;
-    const tag   = el.tagName.toLowerCase();
-
-    if ((pos === 'fixed' || pos === 'sticky') && tag !== 'body' && tag !== 'html') {
-      const rect = el.getBoundingClientRect();
-      // Only remove bars at top or bottom, not sidebars
-      const isTopBar    = rect.top <= 10 && rect.width > window.innerWidth * 0.4;
-      const isBottomBar = rect.bottom >= window.innerHeight - 10 && rect.width > window.innerWidth * 0.4;
-
-      if (isTopBar || isBottomBar) {
-        el.remove();
-        removed++;
-      }
-    }
-  });
-
-  // Don't touch body.padding / margin here — some sites rely on a legitimate
-  // top padding for non-sticky reasons. Removing the bar alone is enough.
-
-  console.log('[Injector] Removed ' + removed + ' sticky bars');
-})();`,
-  },
-
-  cleanYouTube: {
-    name: "Clean YouTube UI",
-    description:
-      "Hide sidebar Shorts, annoying video suggestions, end-screen, make YouTube cleaner.",
-    category: "🧹 DOM Cleanup",
-    code: `(function cleanYouTube() {
-  const css = \`
-    /* Hide Shorts in sidebar */
-    ytd-guide-entry-renderer a[href="/shorts"],
-    ytd-mini-guide-entry-renderer a[href="/shorts"] { display: none !important; }
-
-    /* Hide Shorts section on homepage */
-    ytd-rich-section-renderer { display: none !important; }
-
-    /* Hide end-screen suggestions */
-    .ytp-endscreen-content { display: none !important; }
-
-    /* Hide cards (i button) */
-    .ytp-cards-teaser, .ytp-ce-element { display: none !important; }
-
-    /* Hide right sidebar ads */
-    #masthead-ad, ytd-banner-promo-renderer,
-    ytd-statement-banner-renderer { display: none !important; }
-
-    /* Hide Promoted videos in search */
-    ytd-search-pyv-renderer { display: none !important; }
-
-    /* Shrink sidebar for wider video view */
-    ytd-watch-flexy[theater] #secondary { display: none !important; }
-  \`;
-
-  const style = document.createElement('style');
-  style.id = 'injector-yt-clean';
-  style.textContent = css;
-  document.head.appendChild(style);
-
-  // Auto skip ads
-  function skipAd() {
-    const skip = document.querySelector('.ytp-ad-skip-button, .ytp-skip-ad-button');
-    if (skip) { skip.click(); return; }
-
-    const ad = document.querySelector('.ad-showing');
-    if (ad) {
-      const video = document.querySelector('video');
-      if (video) video.currentTime = video.duration;
-    }
-  }
-  setInterval(skipAd, 800);
-
-  console.log('[Injector] YouTube cleaned');
-})();`,
-  },
-
-  // ══════════════════════════════════════════
-  // ⚡ PRODUCTIVITY
-  // ══════════════════════════════════════════
-
-  focusMode: {
-    name: "Focus / Reading Mode",
-    description:
-      "Show only main article content, hide everything around. Helps focused reading.",
-    category: "⚡ Productivity",
-    code: `(function focusMode() {
-  // Find main content area
-  const contentCandidates = [
-    'article', 'main', '[role="main"]',
-    '.post-content', '.article-content', '.entry-content',
-    '.article-body', '.story-body', '.post-body',
-    '#content', '#main-content', '#article-content',
-  ];
-
-  let content = null;
-  for (const sel of contentCandidates) {
-    const el = document.querySelector(sel);
-    if (el && el.innerText.length > 500) {
-      content = el;
-      break;
-    }
-  }
-
-  if (!content) {
-    // Fallback: choose element with longest text
-    let maxLen = 0;
-    document.querySelectorAll('div, section').forEach(el => {
-      if (el.innerText.length > maxLen) {
-        maxLen = el.innerText.length;
-        content = el;
-      }
-    });
-  }
-
-  if (!content) {
-    console.warn('[Injector] Could not find main content');
-    return;
-  }
-
-  // Clone and display content in overlay
-  const clone = content.cloneNode(true);
-  const overlay = document.createElement('div');
-  overlay.id = 'injector-focus';
-  overlay.style.cssText = \`
-    position: fixed; inset: 0; z-index: 999999;
-    background: #fafaf8;
-    overflow-y: auto;
-    padding: 60px 0 80px;
-  \`;
-
-  const inner = document.createElement('div');
-  inner.style.cssText = \`
-    max-width: 720px; margin: 0 auto;
-    padding: 0 32px;
-    font-family: Georgia, serif;
-    font-size: 19px; line-height: 1.85;
-    color: #1a1a1a;
-  \`;
-  inner.appendChild(clone);
-
-  // Exit button
-  const exitBtn = document.createElement('button');
-  exitBtn.textContent = '✕ Exit Focus Mode';
-  exitBtn.style.cssText = \`
-    position: fixed; top: 16px; right: 20px;
-    background: #1a1a1a; color: white;
-    border: none; border-radius: 8px;
-    padding: 8px 16px; font-size: 13px;
-    cursor: pointer; z-index: 1000000;
-  \`;
-  exitBtn.onclick = () => overlay.remove();
-
-  overlay.appendChild(inner);
-  overlay.appendChild(exitBtn);
-  document.body.appendChild(overlay);
-
-  // Exit with ESC — must NOT use { once: true } (would fire on any first
-  // keypress and remove itself before ESC is ever pressed). Self-remove only
-  // when the actual ESC key is detected.
-  const escHandler = (e) => {
-    if (e.key === 'Escape') {
-      overlay.remove();
-      document.removeEventListener('keydown', escHandler);
-    }
-  };
-  document.addEventListener('keydown', escHandler);
-  exitBtn.addEventListener('click', () => {
-    document.removeEventListener('keydown', escHandler);
-  });
-})();`,
-  },
-
-  autoFillForms: {
-    name: "Auto Fill Forms",
-    description:
-      "Automatically fill personal information into forms. Edit config variables below before using.",
-    category: "⚡ Productivity",
-    code: `(function autoFillForms() {
-  // ── Edit your information here (these are placeholders) ──
-  const INFO = {
-    firstName : 'John',
-    lastName  : 'Doe',
-    fullName  : 'John Doe',
-    email     : 'you@example.com',
-    phone     : '+1 555 123 4567',
-    address   : '123 Main St',
-    city      : 'New York',
-    country   : 'United States',
-    zipCode   : '10001',
-    company   : 'Acme Inc.',
-    website   : 'https://example.com',
-  };
-
-  // Map keyword → value
-  const RULES = [
-    { keys: ['firstname', 'first-name', 'first_name', 'fname'], value: INFO.firstName },
-    { keys: ['lastname', 'last-name', 'last_name', 'lname'],    value: INFO.lastName },
-    { keys: ['fullname', 'full-name', 'full_name', 'name'],     value: INFO.fullName },
-    { keys: ['email', 'e-mail', 'mail'],                         value: INFO.email },
-    { keys: ['phone', 'tel', 'mobile', 'cell'],                  value: INFO.phone },
-    { keys: ['address', 'street', 'addr'],                       value: INFO.address },
-    { keys: ['city', 'town'],                                    value: INFO.city },
-    { keys: ['country', 'nation'],                               value: INFO.country },
-    { keys: ['zip', 'postal', 'postcode'],                       value: INFO.zipCode },
-    { keys: ['company', 'organization', 'employer'],             value: INFO.company },
-    { keys: ['website', 'url', 'homepage'],                      value: INFO.website },
-  ];
-
-  let filled = 0;
-  document.querySelectorAll('input[type="text"], input[type="email"], input[type="tel"], input:not([type])').forEach(input => {
-    const id    = (input.id || '').toLowerCase();
-    const name  = (input.name || '').toLowerCase();
-    const ph    = (input.placeholder || '').toLowerCase();
-    const label = (document.querySelector('label[for="' + input.id + '"]')?.textContent || '').toLowerCase();
-    const combined = [id, name, ph, label].join(' ');
-
-    for (const rule of RULES) {
-      if (rule.keys.some(k => combined.includes(k))) {
-        input.value = rule.value;
-        input.dispatchEvent(new Event('input',  { bubbles: true }));
-        input.dispatchEvent(new Event('change', { bubbles: true }));
-        filled++;
-        break;
-      }
-    }
-  });
-
-  console.log('[Injector] Filled ' + filled + ' fields');
-})();`,
-  },
-
-  tableOfContents: {
-    name: "Generate Table of Contents",
-    description:
-      "Automatically generate floating table of contents from article headings (h1–h3), clickable to jump to sections.",
-    category: "⚡ Productivity",
-    code: `(function generateTOC() {
-  // Toggle: if a TOC is already on the page, remove it and exit
-  const existing = document.getElementById('injector-toc');
-  if (existing) {
-    existing.remove();
-    console.log('[Injector] TOC removed');
-    return;
-  }
-
-  const headings = document.querySelectorAll('h1, h2, h3');
-  if (headings.length < 3) {
-    console.log('[Injector] Not enough headings for TOC');
-    return;
-  }
-
-  // Assign id to each heading if missing
-  headings.forEach((h, i) => {
-    if (!h.id) h.id = 'wc-section-' + i;
-  });
-
-  // Build HTML
-  const items = Array.from(headings).map(h => {
-    const level   = parseInt(h.tagName[1]);
-    const indent  = (level - 1) * 14;
-    const size    = level === 1 ? '13px' : level === 2 ? '12.5px' : '12px';
-    const weight  = level === 1 ? '600' : '400';
-    return \`<div style="padding:3px 0 3px \${indent}px">
-      <a href="#\${h.id}" style="color:#3dd6f5;text-decoration:none;font-size:\${size};font-weight:\${weight};line-height:1.4;display:block;opacity:.85"
-         onmouseover="this.style.opacity=1" onmouseout="this.style.opacity=.85">
-        \${h.innerText.trim()}
-      </a>
-    </div>\`;
-  }).join('');
-
-  const toc = document.createElement('div');
-  toc.id    = 'injector-toc';
-  toc.innerHTML = \`
-    <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:#5a6480;margin-bottom:10px">
-      📋 Table of Contents
-    </div>
-    \${items}
-    <div style="margin-top:10px;padding-top:10px;border-top:1px solid rgba(255,255,255,.08)">
-      <span id="wc-toc-close" style="font-size:11px;color:#5a6480;cursor:pointer">✕ Close</span>
-    </div>
-  \`;
-  toc.style.cssText = \`
-    position: fixed; top: 80px; right: 20px;
-    width: 240px; max-height: 70vh; overflow-y: auto;
-    background: #141720; border: 1px solid rgba(255,255,255,.1);
-    border-radius: 12px; padding: 16px;
-    z-index: 99999; box-shadow: 0 8px 32px rgba(0,0,0,.4);
-    scrollbar-width: thin;
-  \`;
-
-  document.body.appendChild(toc);
-  document.getElementById('wc-toc-close').onclick = () => toc.remove();
-})();`,
-  },
-
-  wordCounter: {
-    name: "Word & Read Time Counter",
-    description:
-      "Display word count, character count and estimated reading time for articles right on the page.",
-    category: "⚡ Productivity",
-    code: `(function wordCounter() {
-  // Toggle: if badge already exists, remove and exit
-  const existingBadge = document.getElementById('injector-wordcount');
-  if (existingBadge) {
-    existingBadge.remove();
-    console.log('[Injector] Word counter removed');
-    return;
-  }
-
-  // Get main text content
-  const contentEls = ['article', 'main', '.post-content', '.article-content', '.entry-content', '#content'];
-  let text = '';
-  for (const sel of contentEls) {
-    const el = document.querySelector(sel);
-    if (el && el.innerText.length > 200) { text = el.innerText; break; }
-  }
-  if (!text) text = document.body.innerText;
-
-  const words   = text.trim().split(/\\s+/).filter(w => w.length > 0).length;
-  const chars   = text.replace(/\\s/g, '').length;
-  const minutes = Math.ceil(words / 200); // average reading speed 200 wpm
-
-  const badge = document.createElement('div');
-  badge.id = 'injector-wordcount';
-  badge.style.cssText = \`
-    position: fixed; bottom: 20px; right: 20px;
-    background: #141720; border: 1px solid rgba(61,214,245,.25);
-    border-radius: 10px; padding: 12px 16px;
-    z-index: 99999; font-family: system-ui, sans-serif;
-    box-shadow: 0 4px 20px rgba(0,0,0,.4);
-  \`;
-  badge.innerHTML = \`
-    <div style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.1em;color:#5a6480;margin-bottom:8px">Article Stats</div>
-    <div style="display:flex;gap:16px">
-      <div>
-        <div style="font-size:20px;font-weight:700;color:#3dd6f5;line-height:1">\${words.toLocaleString()}</div>
-        <div style="font-size:10px;color:#5a6480;margin-top:2px">words</div>
-      </div>
-      <div>
-        <div style="font-size:20px;font-weight:700;color:#7c6cf8;line-height:1">\${chars.toLocaleString()}</div>
-        <div style="font-size:10px;color:#5a6480;margin-top:2px">chars</div>
-      </div>
-      <div>
-        <div style="font-size:20px;font-weight:700;color:#2dd4a0;line-height:1">\${minutes}</div>
-        <div style="font-size:10px;color:#5a6480;margin-top:2px">min read</div>
-      </div>
-    </div>
-    <div style="margin-top:10px;font-size:10px;color:#5a6480;cursor:pointer;text-align:right" id="wc-close">✕ Close</div>
-  \`;
-  document.body.appendChild(badge);
-  document.getElementById('wc-close').onclick = () => badge.remove();
-})();`,
-  },
-
-  // ══════════════════════════════════════════
-  // 🎨 STYLING
-  // ══════════════════════════════════════════
-
-  darkMode: {
-    name: "Force Dark Mode",
-    description:
-      "Enable dark mode for any website using CSS filter invert. Images and videos keep original colors.",
-    category: "🎨 Styling",
-    code: `(function forceDarkMode() {
-  const id = 'injector-darkmode';
-  if (document.getElementById(id)) {
-    document.getElementById(id).remove();
-    document.documentElement.style.colorScheme = '';
-    console.log('[Injector] Dark mode OFF');
-    return;
-  }
-
-  const css = \`
-    html {
-      filter: invert(1) hue-rotate(180deg) !important;
-      color-scheme: dark !important;
-      background-color: #000 !important;
-    }
-    img, video, canvas, iframe,
-    [style*="background-image"],
-    svg image {
-      filter: invert(1) hue-rotate(180deg) !important;
-    }
-    /* Preserve logo, brand icon colors */
-    [class*="logo"] img,
-    [class*="avatar"] img,
-    [class*="brand"] img { filter: none !important; }
-  \`;
-
-  const style = document.createElement('style');
-  style.id = id;
-  style.textContent = css;
-  document.head.appendChild(style);
-  document.documentElement.style.colorScheme = 'dark';
-
-  console.log('[Injector] Dark mode ON — re-run this script to toggle OFF');
-})();`,
-  },
-
-  customFont: {
-    name: "Change Page Font",
-    description:
-      "Change page font to a more readable one. Configurable in settings.",
-    category: "🎨 Styling",
-    code: `(function changeFont() {
-  // ── Choose font as you like ──
-  // Some suggestions: 'Georgia', 'Palatino', 'Tahoma', 'Verdana'
-  // Or Google Fonts: 'Inter', 'Lora', 'Source Sans Pro', 'Merriweather'
-  const FONT_NAME    = 'Georgia';
-  const FONT_SIZE    = '17px';
-  const LINE_HEIGHT  = '1.8';
-  const USE_GOOGLE   = false; // Set true if you want to load from Google Fonts
-  const GOOGLE_URL   = 'https://fonts.googleapis.com/css2?family=Lora:ital,wght@0,400;0,600;1,400&display=swap';
-
-  if (USE_GOOGLE) {
-    const link = document.createElement('link');
-    link.rel  = 'stylesheet';
-    link.href = GOOGLE_URL;
-    document.head.appendChild(link);
-  }
-
-  const css = \`
-    body, p, li, td, th, div, span, article, section {
-      font-family: '\${FONT_NAME}', serif !important;
-      font-size: \${FONT_SIZE} !important;
-      line-height: \${LINE_HEIGHT} !important;
-    }
-    h1, h2, h3, h4, h5, h6 {
-      font-family: '\${FONT_NAME}', serif !important;
-      line-height: 1.3 !important;
-    }
-    pre, code, .code, [class*="code-"] {
-      font-family: 'Courier New', monospace !important;
-    }
-  \`;
-
-  const id = 'injector-font';
-  const existing = document.getElementById(id);
-  if (existing) existing.remove();
-
-  const style = document.createElement('style');
-  style.id = id;
-  style.textContent = css;
-  document.head.appendChild(style);
-
-  console.log('[Injector] Font changed to: ' + FONT_NAME);
-})();`,
-  },
-
-  zoomPage: {
-    name: "Custom Page Zoom",
-    description:
-      "Zoom in/out page content as desired without using browser's Ctrl+/-.",
-    category: "🎨 Styling",
-    code: `(function customZoom() {
-  const ZOOM_LEVEL = 1.15; // 1.0 = 100%, 1.15 = 115%, 0.9 = 90%
-
-  document.body.style.zoom = ZOOM_LEVEL;
-  // Fallback for Firefox
-  document.body.style.transform       = 'scale(' + ZOOM_LEVEL + ')';
-  document.body.style.transformOrigin = 'top left';
-  document.body.style.width           = (100 / ZOOM_LEVEL) + '%';
-
-  console.log('[Injector] Zoom set to ' + (ZOOM_LEVEL * 100) + '%');
-})();`,
-  },
-
-  // ══════════════════════════════════════════
-  // 🔧 DEVELOPER TOOLS
-  // ══════════════════════════════════════════
-
-  highlightElements: {
-    name: "Highlight & Inspect Elements",
-    description:
-      "Mouse over any element to highlight and show tag, class, id info. Press ESC to disable.",
-    category: "🔧 Developer Tools",
-    code: `(function elementInspector() {
-  // Toggle: if already on, turn off and clean up everything
-  if (window.__injectorInspectorOff) {
-    window.__injectorInspectorOff();
-    return;
-  }
-
-  const tooltip = document.createElement('div');
-  tooltip.style.cssText = \`
-    position: fixed; pointer-events: none; z-index: 999999;
-    background: #0c0e14; border: 1px solid #3dd6f5;
-    color: #dce3f0; font-family: 'Courier New', monospace;
-    font-size: 12px; padding: 6px 10px; border-radius: 6px;
-    max-width: 320px; word-break: break-all; display: none;
-    box-shadow: 0 4px 16px rgba(0,0,0,.5);
-  \`;
-  document.body.appendChild(tooltip);
-
-  let lastEl = null;
-
-  const onMouseOver = e => {
-    if (e.target === tooltip) return;
-    lastEl = e.target;
-    lastEl.style.outline = '2px solid #3dd6f5';
-
-    const tag   = e.target.tagName.toLowerCase();
-    const id    = e.target.id    ? '#' + e.target.id    : '';
-    const cls   = e.target.className && typeof e.target.className === 'string'
-                  ? '.' + [...e.target.classList].slice(0,3).join('.') : '';
-    const w     = Math.round(e.target.offsetWidth);
-    const h     = Math.round(e.target.offsetHeight);
-
-    tooltip.innerHTML = \`<b style="color:#3dd6f5">\${tag}\${id}\${cls}</b><br>\${w} × \${h}px\`;
-    tooltip.style.display = 'block';
-  };
-
-  const onMouseOut = e => {
-    if (lastEl && e.target === lastEl) {
-      lastEl.style.outline = '';
-      lastEl = null;
-    }
-    tooltip.style.display = 'none';
-  };
-
-  const onMouseMove = e => {
-    tooltip.style.left = (e.clientX + 14) + 'px';
-    tooltip.style.top  = (e.clientY + 14) + 'px';
-  };
-
-  // Clean teardown — removes every listener, the tooltip, and any leftover outline
-  window.__injectorInspectorOff = () => {
-    document.removeEventListener('mouseover', onMouseOver, true);
-    document.removeEventListener('mouseout',  onMouseOut,  true);
-    document.removeEventListener('mousemove', onMouseMove);
-    document.removeEventListener('keydown',   onKeydown);
-    tooltip.remove();
-    if (lastEl) lastEl.style.outline = '';
-    delete window.__injectorInspectorOff;
-    console.log('[Injector] Inspector OFF');
-  };
-
-  const onKeydown = e => {
-    if (e.key === 'Escape') window.__injectorInspectorOff();
-  };
-
-  document.addEventListener('mouseover', onMouseOver, true);
-  document.addEventListener('mouseout',  onMouseOut,  true);
-  document.addEventListener('mousemove', onMouseMove);
-  document.addEventListener('keydown',   onKeydown);
-
-  console.log('[Injector] Inspector ON — hover to inspect, ESC or re-run to exit');
-})();`,
-  },
-
-  showGridOverlay: {
-    name: "CSS Grid Overlay",
-    description:
-      "Show 8px grid lines for layout debugging. Re-run the script to toggle off.",
-    category: "🔧 Developer Tools",
-    code: `(function gridOverlay() {
-  const id = 'injector-grid';
-  const existing = document.getElementById(id);
-  if (existing) { existing.remove(); return; }
-
-  const GRID   = 8;   // px
-  const COLOR  = 'rgba(61, 214, 245, 0.08)';
-  const ACCENT = 'rgba(61, 214, 245, 0.18)'; // every 8 cells (64px)
-
-  const style = document.createElement('style');
-  style.id = id;
-  style.textContent = \`
-    body::before {
-      content: '';
-      position: fixed; inset: 0;
-      pointer-events: none;
-      z-index: 999998;
-      background-image:
-        linear-gradient(to right,  \${ACCENT} 1px, transparent 1px),
-        linear-gradient(to bottom, \${ACCENT} 1px, transparent 1px),
-        linear-gradient(to right,  \${COLOR}  1px, transparent 1px),
-        linear-gradient(to bottom, \${COLOR}  1px, transparent 1px);
-      background-size:
-        \${GRID * 8}px \${GRID * 8}px,
-        \${GRID * 8}px \${GRID * 8}px,
-        \${GRID}px     \${GRID}px,
-        \${GRID}px     \${GRID}px;
-    }
-  \`;
-  document.head.appendChild(style);
-  console.log('[Injector] Grid overlay ON — run again to toggle OFF');
-})();`,
-  },
-
-  localStorageViewer: {
-    name: "LocalStorage / Cookie Viewer",
-    description:
-      "Display all localStorage and cookies data in readable table format.",
-    category: "🔧 Developer Tools",
-    code: `(function storageViewer() {
-  // Collect data
-  const ls = Object.entries(localStorage).map(([k, v]) => ({ key: k, value: v, source: 'localStorage' }));
-  const ss = Object.entries(sessionStorage).map(([k, v]) => ({ key: k, value: v, source: 'sessionStorage' }));
-  const ck = document.cookie.split(';').filter(Boolean).map(c => {
-    const [k, ...rest] = c.trim().split('=');
-    return { key: k, value: rest.join('='), source: 'Cookie' };
-  });
-
-  const all = [...ls, ...ss, ...ck];
-
-  const sourceColor = { localStorage: '#3dd6f5', sessionStorage: '#7c6cf8', Cookie: '#f5a623' };
-
-  const rows = all.map(item => {
-    let val = item.value;
-    try { val = JSON.stringify(JSON.parse(val), null, 0); } catch {}
-    if (val && val.length > 80) val = val.substring(0, 80) + '…';
-    return \`<tr>
-      <td style="padding:6px 10px;border-bottom:1px solid rgba(255,255,255,.06)">
-        <span style="display:inline-block;padding:1px 6px;border-radius:4px;font-size:10px;font-weight:700;
-          background:rgba(255,255,255,.06);color:\${sourceColor[item.source] || '#fff'}">\${item.source}</span>
-      </td>
-      <td style="padding:6px 10px;border-bottom:1px solid rgba(255,255,255,.06);font-family:'Courier New',monospace;font-size:11.5px;color:#3dd6f5;word-break:break-all">\${item.key}</td>
-      <td style="padding:6px 10px;border-bottom:1px solid rgba(255,255,255,.06);font-family:'Courier New',monospace;font-size:11px;color:#9ba8c4;word-break:break-all">\${val || '—'}</td>
-    </tr>\`;
-  }).join('');
-
-  const panel = document.createElement('div');
-  panel.style.cssText = \`
-    position:fixed;top:20px;right:20px;width:600px;max-height:70vh;
-    background:#111520;border:1px solid rgba(255,255,255,.1);
-    border-radius:12px;z-index:999999;overflow:hidden;
-    box-shadow:0 16px 48px rgba(0,0,0,.6);
-    display:flex;flex-direction:column;
-    font-family:system-ui,sans-serif;
-  \`;
-  panel.innerHTML = \`
-    <div style="padding:14px 16px;border-bottom:1px solid rgba(255,255,255,.07);display:flex;align-items:center;justify-content:space-between;background:#0c0e14">
-      <span style="font-size:13px;font-weight:700;color:#dce3f0">🗄 Storage Viewer</span>
-      <span style="display:flex;gap:8px;font-size:11px;color:#5a6480">
-        <span style="color:#3dd6f5">\${ls.length} LS</span>
-        <span style="color:#7c6cf8">\${ss.length} SS</span>
-        <span style="color:#f5a623">\${ck.length} CK</span>
-        <span id="wc-sv-close" style="cursor:pointer;color:#ff5a71;font-weight:700;margin-left:8px">✕</span>
-      </span>
-    </div>
-    <div style="overflow-y:auto">
-      <table style="width:100%;border-collapse:collapse;font-size:12.5px;color:#dce3f0">
-        <thead style="background:#0c0e14;position:sticky;top:0">
-          <tr>
-            <th style="padding:8px 10px;text-align:left;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:#5a6480">Source</th>
-            <th style="padding:8px 10px;text-align:left;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:#5a6480">Key</th>
-            <th style="padding:8px 10px;text-align:left;font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:#5a6480">Value</th>
-          </tr>
-        </thead>
-        <tbody>\${rows || '<tr><td colspan="3" style="padding:20px;text-align:center;color:#5a6480">No storage data found</td></tr>'}</tbody>
-      </table>
-    </div>
-  \`;
-  document.body.appendChild(panel);
-  document.getElementById('wc-sv-close').onclick = () => panel.remove();
-})();`,
-  },
-
-  // ══════════════════════════════════════════
-  // 📊 PAGE ANALYTICS
-  // ══════════════════════════════════════════
-
-  pageInfo: {
-    name: "Page SEO & Meta Info",
-    description:
-      "Display complete SEO info: title, description, og tags, canonical, robots, heading structure.",
-    category: "📊 Page Analytics",
-    code: `(function pageSEOInfo() {
-  const getMeta = (name) =>
-    document.querySelector('meta[name="' + name + '"]')?.content ||
-    document.querySelector('meta[property="' + name + '"]')?.content || '—';
-
-  const headings = {};
-  ['h1','h2','h3','h4'].forEach(tag => {
-    headings[tag] = document.querySelectorAll(tag).length;
-  });
-
-  const imgs = document.querySelectorAll('img');
-  const imgsNoAlt = [...imgs].filter(i => !i.alt).length;
-  const links = document.querySelectorAll('a[href]').length;
-
-  const data = [
-    ['Title',         document.title],
-    ['Description',   getMeta('description')],
-    ['OG Title',      getMeta('og:title')],
-    ['OG Description',getMeta('og:description')],
-    ['OG Image',      getMeta('og:image')],
-    ['Canonical',     document.querySelector('link[rel="canonical"]')?.href || '—'],
-    ['Robots',        getMeta('robots')],
-    ['Viewport',      getMeta('viewport')],
-    ['H1 count',      headings.h1],
-    ['H2 count',      headings.h2],
-    ['H3 count',      headings.h3],
-    ['Images total',  imgs.length],
-    ['Images no-alt', imgsNoAlt + (imgsNoAlt > 0 ? ' ⚠️' : ' ✓')],
-    ['Links',         links],
-  ];
-
-  const rows = data.map(([k, v]) => \`
-    <tr>
-      <td style="padding:7px 12px;border-bottom:1px solid rgba(255,255,255,.05);font-size:11.5px;font-weight:600;color:#5a6480;white-space:nowrap">\${k}</td>
-      <td style="padding:7px 12px;border-bottom:1px solid rgba(255,255,255,.05);font-size:12px;color:#dce3f0;word-break:break-all;max-width:340px">\${v}</td>
-    </tr>\`).join('');
-
-  const panel = document.createElement('div');
-  panel.style.cssText = \`
-    position:fixed;top:20px;left:20px;width:500px;max-height:75vh;
-    background:#111520;border:1px solid rgba(255,255,255,.1);
-    border-radius:12px;z-index:999999;overflow:hidden;
-    box-shadow:0 16px 48px rgba(0,0,0,.6);
-    font-family:system-ui,sans-serif;display:flex;flex-direction:column;
-  \`;
-  panel.innerHTML = \`
-    <div style="padding:12px 16px;background:#0c0e14;border-bottom:1px solid rgba(255,255,255,.07);display:flex;align-items:center;justify-content:space-between">
-      <span style="font-size:13px;font-weight:700;color:#dce3f0">📊 SEO & Meta Info</span>
-      <span id="wc-seo-close" style="cursor:pointer;color:#ff5a71;font-weight:700;font-size:13px">✕</span>
-    </div>
-    <div style="overflow-y:auto"><table style="width:100%;border-collapse:collapse">\${rows}</table></div>
-  \`;
-  document.body.appendChild(panel);
-  document.getElementById('wc-seo-close').onclick = () => panel.remove();
-})();`,
-  },
-
-  scrollDepthTracker: {
-    name: "Scroll Depth Tracker",
-    description:
-      "Track and display reading progress bar at top of article.",
-    category: "📊 Page Analytics",
-    code: `(function scrollDepthTracker() {
-  const id = 'injector-progress';
-  // Toggle: re-running tears down both DOM nodes AND the scroll listener
-  if (document.getElementById(id)) {
-    document.getElementById(id).remove();
-    document.getElementById('injector-progress-pct')?.remove();
-    if (window.__injectorScrollHandler) {
-      window.removeEventListener('scroll', window.__injectorScrollHandler);
-      delete window.__injectorScrollHandler;
-    }
-    console.log('[Injector] Scroll tracker OFF');
-    return;
-  }
-
-  const bar = document.createElement('div');
-  bar.id = id;
-  bar.style.cssText = \`
-    position: fixed; top: 0; left: 0; height: 3px; width: 0%;
-    background: linear-gradient(90deg, #3dd6f5, #7c6cf8);
-    z-index: 999999; transition: width .1s ease;
-    box-shadow: 0 0 8px rgba(61,214,245,.5);
-  \`;
-
-  const pct = document.createElement('span');
-  pct.id = 'injector-progress-pct';
-  pct.style.cssText = \`
-    position:fixed;top:6px;right:12px;
-    font-family:system-ui;font-size:11px;font-weight:700;
-    color:#3dd6f5;z-index:999999;
-    background:rgba(12,14,20,.8);padding:2px 7px;border-radius:5px;
-  \`;
-
-  document.body.appendChild(bar);
-  document.body.appendChild(pct);
-
-  const onScroll = () => {
-    const scrolled = window.scrollY;
-    const total    = document.documentElement.scrollHeight - window.innerHeight;
-    const progress = total > 0 ? Math.round((scrolled / total) * 100) : 0;
-    bar.style.width = progress + '%';
-    pct.textContent = progress + '%';
-  };
-  window.__injectorScrollHandler = onScroll;
-  window.addEventListener('scroll', onScroll, { passive: true });
-  // Render once for current position (in case page is already scrolled)
-  onScroll();
-
-  console.log('[Injector] Scroll tracker ON — re-run to toggle OFF');
-})();`,
-  },
-
-  // ══════════════════════════════════════════
-  // 🔔 MONITORING / ALERTS
-  // ══════════════════════════════════════════
-
-  priceMonitor: {
-    name: "Price Change Monitor",
-    description:
-      "Monitor product price changes on page, send Telegram notification when price changes.",
-    category: "🔔 Monitoring",
-    code: `(function priceMonitor() {
-  // ── Config ──
-  const BOT_TOKEN  = 'YOUR_BOT_TOKEN';
-  const CHAT_ID    = 'YOUR_CHAT_ID';
-  const CHECK_INTERVAL_MS = 30 * 1000; // 30 seconds
-  const STORAGE_KEY       = 'wc_price_' + location.hostname;
-
-  // ── Auto-detect price ──
-  const priceSelectors = [
-    '[class*="price"]', '[class*="Price"]',
-    '[class*="cost"]',  '[itemprop="price"]',
-    '[data-price]',     '.product-price',
-    '#price',           '.sale-price',
-    '.current-price',
-  ];
-
-  function extractPrice() {
-    for (const sel of priceSelectors) {
-      const el = document.querySelector(sel);
-      if (el) {
-        const text  = el.innerText || el.getAttribute('content') || '';
-        // \\d (double-escaped because we're inside a template literal — single
-        // \\d would be silently downgraded to "d" and the regex would never
-        // match real digits, producing NaN prices)
-        const match = text.match(/[\\d.,]+/);
-        if (match) return { text: text.trim(), num: parseFloat(match[0].replace(',', '.')) };
-      }
-    }
-    return null;
-  }
-
-  function sendTelegram(msg) {
-    const event = new CustomEvent('web-customizer-send-telegram', {
-      detail: { botToken: BOT_TOKEN, chatId: CHAT_ID, message: msg }
-    });
-    document.dispatchEvent(event);
-  }
-
-  function check() {
-    const current = extractPrice();
-    if (!current) return;
-
-    const stored = JSON.parse(localStorage.getItem(STORAGE_KEY) || 'null');
-
-    if (!stored) {
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(current));
-      console.log('[PriceMonitor] Initial price saved:', current.text);
-      return;
-    }
-
-    if (current.num !== stored.num) {
-      const diff    = current.num - stored.num;
-      const pct     = ((diff / stored.num) * 100).toFixed(1);
-      const arrow   = diff < 0 ? '📉' : '📈';
-      const msg = \`\${arrow} <b>Price changed!</b>\\n\\n\` +
-        \`🔗 \${document.title}\\n\` +
-        \`Before: <s>\${stored.text}</s>\\n\` +
-        \`After:  <b>\${current.text}</b>  (\${diff > 0 ? '+' : ''}\${pct}%)\\n\` +
-        \`🕐 \${new Date().toLocaleString()}\\n\` +
-        \`🔗 <a href="\${location.href}">View page</a>\`;
-
-      sendTelegram(msg);
-      localStorage.setItem(STORAGE_KEY, JSON.stringify(current));
-      console.log('[PriceMonitor] Price changed! New:', current.text);
-    }
-  }
-
-  check();
-  setInterval(check, CHECK_INTERVAL_MS);
-  console.log('[PriceMonitor] Watching price every', CHECK_INTERVAL_MS / 1000, 'seconds');
-})();`,
-  },
-
-  textChangeMonitor: {
-    name: "Text Content Change Monitor",
-    description:
-      "Monitor specific element content changes on page, send Telegram when content changes.",
-    category: "🔔 Monitoring",
-    code: `(function textChangeMonitor() {
-  // ── Config ──
-  const BOT_TOKEN   = 'YOUR_BOT_TOKEN';
-  const CHAT_ID     = 'YOUR_CHAT_ID';
-  const SELECTOR    = '.target-element'; // CSS selector of element to monitor
-  const LABEL       = 'My Monitor';      // Name to identify in Telegram
-
-  const el = document.querySelector(SELECTOR);
-  if (!el) {
-    console.warn('[TextMonitor] Element not found:', SELECTOR);
-    return;
-  }
-
-  let lastContent = el.innerText.trim();
-  console.log('[TextMonitor] Watching:', SELECTOR, '| Initial:', lastContent.substring(0, 80));
-
-  function sendTelegram(msg) {
-    const event = new CustomEvent('web-customizer-send-telegram', {
-      detail: { botToken: BOT_TOKEN, chatId: CHAT_ID, message: msg }
-    });
-    document.dispatchEvent(event);
-  }
-
-  const observer = new MutationObserver(() => {
-    const current = el.innerText.trim();
-    if (current !== lastContent) {
-      const msg = \`🔔 <b>\${LABEL} — Content Changed!</b>\\n\\n\` +
-        \`📌 Element: <code>\${SELECTOR}</code>\\n\` +
-        \`🕐 Time: \${new Date().toLocaleString()}\\n\` +
-        \`🔗 <a href="\${location.href}">\${document.title}</a>\\n\\n\` +
-        \`<b>Before:</b> <i>\${lastContent.substring(0, 200)}</i>\\n\` +
-        \`<b>After:</b>  <i>\${current.substring(0, 200)}</i>\`;
-
-      sendTelegram(msg);
-      console.log('[TextMonitor] Changed!', current.substring(0, 100));
-      lastContent = current;
-    }
-  });
-
-  observer.observe(el, {
-    childList: true,
-    subtree: true,
-    characterData: true,
-  });
-
-  console.log('[TextMonitor] Active — watching for changes in:', SELECTOR);
-})();`,
-  },
-
-  // ══════════════════════════════════════════
-  // 🛒 E-COMMERCE
-  // ══════════════════════════════════════════
-
-  couponFinder: {
-    name: "Coupon Code Finder",
-    description:
-      "Scan the page HTML, inline scripts, and JSON data for coupon / promo / discount / voucher codes. Click any code to copy.",
-    category: "🛒 E-Commerce",
-    code: `(function couponFinder() {
-  // NOTE: \\s here is intentional — this whole block lives inside a JS template
-  // literal (the parent \`code:\` string). \\s survives template processing as \\s,
-  // which the regex engine then reads as the whitespace class. A single \\s would
-  // be dropped to just "s".
-  const couponPatterns = [
-    /coupon[_-]?code["'\\s:=]+([A-Z0-9_-]{4,20})/gi,
-    /promo[_-]?code["'\\s:=]+([A-Z0-9_-]{4,20})/gi,
-    /discount[_-]?code["'\\s:=]+([A-Z0-9_-]{4,20})/gi,
-    /voucher[_-]?code["'\\s:=]+([A-Z0-9_-]{4,20})/gi,
-    /gift[_-]?code["'\\s:=]+([A-Z0-9_-]{4,20})/gi,
-    /code["':\\s]+([A-Z]{2,4}[0-9]{2,8})/g,
-  ];
-
-  const source = document.documentElement.innerHTML;
-  const found  = new Set();
-
-  couponPatterns.forEach(pattern => {
-    let m;
-    while ((m = pattern.exec(source)) !== null) {
-      if (m[1] && m[1].length >= 4 && m[1].length <= 20) {
-        found.add(m[1].toUpperCase());
-      }
-    }
-  });
-
-  // Also search in script tags
-  document.querySelectorAll('script').forEach(s => {
-    const text = s.textContent;
-    couponPatterns.forEach(pattern => {
-      pattern.lastIndex = 0;
-      let m;
-      while ((m = pattern.exec(text)) !== null) {
-        if (m[1]) found.add(m[1].toUpperCase());
-      }
-    });
-  });
-
-  const codes = [...found];
-  const panel = document.createElement('div');
-  panel.style.cssText = \`
-    position:fixed;top:20px;right:20px;width:300px;
-    background:#111520;border:1px solid rgba(61,214,245,.25);
-    border-radius:12px;z-index:999999;overflow:hidden;
-    box-shadow:0 16px 48px rgba(0,0,0,.6);
-    font-family:system-ui,sans-serif;
-  \`;
-
-  const items = codes.length > 0
-    ? codes.map(c => \`<div style="display:flex;align-items:center;justify-content:space-between;padding:8px 12px;border-bottom:1px solid rgba(255,255,255,.05)">
-        <code style="font-family:'Courier New',monospace;font-size:13px;font-weight:700;color:#3dd6f5">\${c}</code>
-        <button onclick="navigator.clipboard.writeText('\${c}');this.textContent='✓ Copied!';setTimeout(()=>this.textContent='Copy',1500)"
-          style="font-size:10px;padding:3px 9px;background:rgba(61,214,245,.1);border:1px solid rgba(61,214,245,.25);
-          border-radius:5px;color:#3dd6f5;cursor:pointer;font-family:inherit">Copy</button>
-      </div>\`).join('')
-    : '<div style="padding:16px;text-align:center;color:#5a6480;font-size:12px">No coupon codes found in page source</div>';
-
-  panel.innerHTML = \`
-    <div style="padding:12px 16px;background:#0c0e14;border-bottom:1px solid rgba(255,255,255,.07);display:flex;justify-content:space-between;align-items:center">
-      <span style="font-size:13px;font-weight:700;color:#dce3f0">🎟 Coupon Finder · \${codes.length} found</span>
-      <span id="wc-cf-close" style="cursor:pointer;color:#ff5a71;font-weight:700">✕</span>
-    </div>
-    \${items}
-  \`;
-  document.body.appendChild(panel);
-  document.getElementById('wc-cf-close').onclick = () => panel.remove();
 })();`,
   },
 
@@ -1164,45 +143,6 @@ const SCRIPT_TEMPLATES = {
   // Note: the former "Auto Infinite Scroll" template was merged into the
   // built-in Auto-Scroll feature (popup → Scroll tab) which already provides
   // an on-page control panel with speed slider, direction, and mode picker.
-
-  copyAllLinks: {
-    name: "Copy All Links on Page",
-    description:
-      "Collect and copy all valid URLs on page to clipboard, one link per line.",
-    category: "🖱 Automation",
-    code: `(function copyAllLinks() {
-  const links = [...new Set(
-    [...document.querySelectorAll('a[href]')]
-      .map(a => a.href)
-      .filter(href =>
-        href.startsWith('http') &&
-        !href.includes('javascript:') &&
-        !href.includes('#')
-      )
-  )];
-
-  if (links.length === 0) {
-    console.log('[Injector] No links found');
-    return;
-  }
-
-  navigator.clipboard.writeText(links.join('\\n')).then(() => {
-    const toast = document.createElement('div');
-    toast.style.cssText = \`
-      position:fixed;bottom:24px;left:50%;transform:translateX(-50%);
-      background:#141720;border:1px solid rgba(45,212,160,.3);
-      color:#2dd4a0;font-family:system-ui;font-size:13px;font-weight:600;
-      padding:10px 20px;border-radius:10px;z-index:999999;
-      box-shadow:0 4px 20px rgba(0,0,0,.4);
-    \`;
-    toast.textContent = '✓ Copied ' + links.length + ' links to clipboard';
-    document.body.appendChild(toast);
-    setTimeout(() => toast.remove(), 2500);
-  });
-
-  console.log('[Injector] Copied', links.length, 'links');
-})();`,
-  },
 
   downloadAllImages: {
     name: "Download All Images",
@@ -1247,114 +187,660 @@ const SCRIPT_TEMPLATES = {
   },
 
   // ══════════════════════════════════════════
-  // 💬 SOCIAL MEDIA
+  // 💬 SOCIAL VIDEO DOWNLOADER
   // ══════════════════════════════════════════
 
-  twitterClean: {
-    name: "Clean Twitter / X UI",
+  douyinVideoSaver: {
+    name: "Douyin — Save Video",
     description:
-      "Hide Trends, Who to Follow, ad suggestions and annoying widgets on Twitter/X.",
+      "Adds a floating ⬇ button on douyin.com that saves the video you are currently watching, named after its author and caption.",
     category: "💬 Social Media",
-    code: `(function cleanTwitter() {
-  const css = \`
-    /* Hide right sidebar: Trends, Who to follow */
-    [data-testid="sidebarColumn"] { display: none !important; }
-
-    /* Hide Promoted tweets */
-    [data-testid="placementTracking"] { display: none !important; }
-
-    /* Hide "Who to follow" in timeline */
-    aside[aria-label*="follow" i]        { display: none !important; }
-
-    /* Hide Topics to follow */
-    [data-testid="TopicsModule"]         { display: none !important; }
-
-    /* Hide Download app banner */
-    [id="layers"] [href*="download"]     { display: none !important; }
-
-    /* Wider content when no sidebar */
-    [data-testid="primaryColumn"] { max-width: 700px !important; }
-  \`;
-
-  const style = document.createElement('style');
-  style.id = 'injector-twitter-clean';
-  style.textContent = css;
-  document.head.appendChild(style);
-
-  console.log('[Injector] Twitter/X cleaned');
-})();`,
-  },
-
-  facebookClean: {
-    name: "Clean Facebook Feed",
-    description:
-      "Hide sidebar, Stories, Reels, suggested users, ads from Facebook news feed.",
-    category: "💬 Social Media",
-    code: `(function cleanFacebook() {
-  const css = \`
-    /* Hide right column (ads, birthday, events) */
-    [data-pagelet="RightRail"]  { display: none !important; }
-
-    /* Hide Stories bar */
-    [data-pagelet="Stories"]    { display: none !important; }
-    [aria-label="Stories"]      { display: none !important; }
-
-    /* Hide Reels */
-    [data-pagelet*="Reels"]     { display: none !important; }
-
-    /* Hide Suggested for you / Sponsored */
-    [data-pagelet="FeedUnit_0"] [aria-label*="Suggested"],
-    [aria-label="Sponsored"]    { display: none !important; }
-
-    /* Hide left sidebar (bookmarks, groups list) */
-    [data-pagelet="LeftRail"]   { display: none !important; }
-
-    /* Expand feed */
-    [data-pagelet="FeedUnit_0"] { max-width: 680px !important; margin: 0 auto !important; }
-  \`;
-
-  const style = document.createElement('style');
-  style.id = 'injector-fb-clean';
-  style.textContent = css;
-  document.head.appendChild(style);
-
-  // Continuously remove dynamic sponsored posts
-  const observer = new MutationObserver(() => {
-    document.querySelectorAll('[aria-label="Sponsored"]')
-      .forEach(el => el.closest('[data-pagelet]')?.remove());
-  });
-  observer.observe(document.body, { childList: true, subtree: true });
-
-  console.log('[Injector] Facebook cleaned');
-})();`,
-  },
-
-  // ══════════════════════════════════════════
-  // 🔑 SESSION SHARING
-  // ══════════════════════════════════════════
-
-  sessionExport: {
-    name: "Session Exporter",
-    description:
-      "Export cookies, localStorage, and sessionStorage of the current site as a shareable code — recipient can sign in without your password.",
-    category: "🔑 Session Sharing",
     verified: true,
-    code: `(function sessionExport() {
-  const domain = location.hostname;
+    code: `(function douyinVideoSaver() {
+  'use strict';
 
-  // ── Collect Cookies ──
-  // Note: cookies with HttpOnly flag (set by server) CANNOT be read by JS
-  // This is browser limitation, not script error
-  const cookies = document.cookie
-    .split(';')
-    .map(c => c.trim())
-    .filter(Boolean)
-    .reduce((obj, c) => {
-      const sep = c.indexOf('=');
-      if (sep === -1) return obj;
-      obj[c.substring(0, sep).trim()] = c.substring(sep + 1).trim();
-      return obj;
-    }, {});
+  // Injector re-runs scripts on SPA URL changes — don't hook fetch twice.
+  if (window.__injectorDouyinSaver) {
+    window.__injectorDouyinSaver.mount();
+    return;
+  }
+
+  const log = (...args) => console.log('[Injector/Douyin]', ...args);
+
+  // ══════════════════════════════════════════
+  // 0. Work out which video is on screen right now
+  //    (moved up: the network watcher below needs this immediately)
+  // ══════════════════════════════════════════
+
+  const currentId = () => {
+    try {
+      const modal = new URLSearchParams(location.search).get('modal_id');
+      if (modal) return modal;
+    } catch (e) {}
+    const segments = location.pathname.split('/');
+    for (let i = 0; i < segments.length; i++) {
+      if (segments[i].length > 15 && /^[0-9]+$/.test(segments[i])) return segments[i];
+    }
+    return null;
+  };
+
+  // Douyin preloads/buffers segments for upcoming videos in the feed
+  // ahead of time (for smooth scroll), so a network request can complete
+  // slightly before or after the video it belongs to actually becomes the
+  // one on screen. currentId() alone isn't a reliable tag at the exact
+  // millisecond a request finishes. To reduce mis-tagging, only trust
+  // currentId() for captures once it has been unchanged for a short
+  // while — i.e. the user has actually settled on this video, not still
+  // mid-scroll or on a video Douyin is merely prefetching.
+  let stableId = currentId();
+  let stableSince = Date.now();
+  const ID_STABLE_MS = 500;
+  setInterval(() => {
+    const id = currentId();
+    if (id !== stableId) {
+      stableId = id;
+      stableSince = Date.now();
+    }
+  }, 150);
+  const settledId = () => (Date.now() - stableSince >= ID_STABLE_MS ? stableId : null);
+
+  // ══════════════════════════════════════════
+  // 1. Listen to RAW network resource loads.
+  //
+  // Douyin's player now streams through MSE (Media Source Extensions):
+  // video.src/currentSrc is just "blob:...", and the actual CDN requests
+  // for the mp4/segment data may never touch window.fetch or XHR in a way
+  // we can intercept (worker threads, internal fetch bound before this
+  // script runs, etc). PerformanceObserver sees every network request the
+  // browser makes regardless of how it was issued, so it's the most
+  // reliable source. This is why the old fetch/XHR hook + DOM <video> src
+  // approach was missing videos.
+  //
+  // NOTE: this fires continuously in the background, independent of the
+  // download button — it just quietly fills a cache. Nothing here ever
+  // opens a tab or triggers a download by itself.
+  // ══════════════════════════════════════════
+
+  const mediaByVideo = new Map(); // id -> { video: Set, audio: Set, merged: Set }
+  const MAX_TRACKED_IDS = 8;
+
+  const cleanMediaUrl = (raw) => raw.split('&range=')[0];
+
+  const bucketFor = (id) => {
+    let b = mediaByVideo.get(id);
+    if (!b) {
+      // Cap how many videos we remember so this can't grow forever
+      // during a long scrolling session.
+      if (mediaByVideo.size >= MAX_TRACKED_IDS) {
+        const oldest = mediaByVideo.keys().next().value;
+        mediaByVideo.delete(oldest);
+      }
+      b = { video: new Set(), audio: new Set(), merged: new Set() };
+      mediaByVideo.set(id, b);
+    }
+    return b;
+  };
+
+  const isMediaUrl = (url) =>
+    typeof url === 'string' &&
+    (url.indexOf('video/tos') !== -1 || url.indexOf('mime_type=video_mp4') !== -1);
+
+  if (typeof PerformanceObserver === 'function') {
+    try {
+      const perfObserver = new PerformanceObserver((list) => {
+        for (const entry of list.getEntries()) {
+          const url = entry.name;
+          if (!isMediaUrl(url)) continue;
+          const id = settledId();
+          if (!id) continue; // still scrolling / id hasn't settled — skip to avoid mis-tagging
+          const clean = cleanMediaUrl(url);
+          const bucket = bucketFor(id);
+          if (url.indexOf('media-video') !== -1) bucket.video.add(clean);
+          else if (url.indexOf('media-audio') !== -1) bucket.audio.add(clean);
+          else bucket.merged.add(clean);
+        }
+      });
+      // buffered:true also picks up requests that fired just before this
+      // observer was attached.
+      perfObserver.observe({ entryTypes: ['resource'], buffered: true });
+    } catch (e) {
+      log('PerformanceObserver unavailable', e);
+    }
+  }
+
+  // ══════════════════════════════════════════
+  // 1b. Also listen to Douyin's OWN API traffic (kept as a fallback: it
+  // gives us desc/author metadata for the filename, and still helps on
+  // pages where MSE isn't used).
+  // ══════════════════════════════════════════
+
+  const cache = new Map(); // awemeId -> { urls, desc, author }
+
+  const harvest = (payload) => {
+    let found = 0;
+    const seen = new Set();
+
+    const walk = (node, depth) => {
+      if (!node || typeof node !== 'object' || depth > 8) return;
+      if (seen.has(node)) return;
+      seen.add(node);
+
+      if (Array.isArray(node)) {
+        for (let i = 0; i < node.length; i++) walk(node[i], depth + 1);
+        return;
+      }
+
+      const id = node.aweme_id;
+      const addr = node.video && node.video.play_addr;
+      const urls = addr && addr.url_list;
+      if (id && Array.isArray(urls) && urls.length) {
+        cache.set(String(id), {
+          urls: urls.slice(),
+          desc: node.desc || '',
+          author: (node.author && node.author.nickname) || '',
+        });
+        found++;
+      }
+
+      for (const key in node) {
+        try { walk(node[key], depth + 1); } catch (e) {}
+      }
+    };
+
+    try { walk(payload, 0); } catch (e) {}
+    return found;
+  };
+
+  const isFeedApi = (url) =>
+    typeof url === 'string' && url.indexOf('/aweme/v1/web/') !== -1;
+
+  const nativeFetch = window.fetch;
+  if (typeof nativeFetch === 'function') {
+    window.fetch = function (input) {
+      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      const promise = nativeFetch.apply(this, arguments);
+      if (isFeedApi(url)) {
+        promise.then((res) => {
+          res.clone().json()
+            .then((data) => { const n = harvest(data); if (n) log('cached', n, 'video(s)'); })
+            .catch(() => {});
+        }).catch(() => {});
+      }
+      return promise;
+    };
+  }
+
+  const nativeOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    this.__injectorUrl = url;
+    return nativeOpen.apply(this, arguments);
+  };
+
+  const nativeSend = XMLHttpRequest.prototype.send;
+  XMLHttpRequest.prototype.send = function () {
+    if (isFeedApi(this.__injectorUrl)) {
+      this.addEventListener('load', () => {
+        try {
+          const kind = this.responseType;
+          if (kind && kind !== 'text' && kind !== 'json') return;
+          const raw = kind === 'json' ? this.response : this.responseText;
+          const data = typeof raw === 'string' ? JSON.parse(raw) : raw;
+          const n = harvest(data);
+          if (n) log('cached', n, 'video(s)');
+        } catch (e) {}
+      });
+    }
+    return nativeSend.apply(this, arguments);
+  };
+
+  // ══════════════════════════════════════════
+  // 2. DOM fallback (works on older/non-MSE playback)
+  // ══════════════════════════════════════════
+
+  const activeVideo = () => {
+    const all = Array.prototype.slice
+      .call(document.querySelectorAll('video'))
+      .filter((v) => v.getClientRects().length > 0);
+    if (!all.length) return null;
+
+    const cx = window.innerWidth / 2;
+    const cy = window.innerHeight / 2;
+    const centred = all.filter((v) => {
+      const r = v.getBoundingClientRect();
+      return r.width > 80 && r.height > 80 &&
+             r.left <= cx && r.right >= cx && r.top <= cy && r.bottom >= cy;
+    });
+
+    let pool = centred.length ? centred : all;
+    const playing = pool.filter((v) => !v.paused);
+    if (playing.length) pool = playing;
+
+    return pool.sort((a, b) => {
+      const ra = a.getBoundingClientRect();
+      const rb = b.getBoundingClientRect();
+      return rb.width * rb.height - ra.width * ra.height;
+    })[0];
+  };
+
+  const absolute = (u) => (u && u.indexOf('//') === 0 ? location.protocol + u : u);
+
+  const urlFromDom = () => {
+    const active = activeVideo();
+    const videos = Array.from(document.querySelectorAll('video'));
+    const ordered = active ? [active, ...videos.filter((video) => video !== active)] : videos;
+
+    for (let i = 0; i < ordered.length; i++) {
+      const video = ordered[i];
+      const candidates = [video.currentSrc, video.src];
+      video.querySelectorAll('source').forEach((source) => candidates.push(source.src));
+
+      for (let j = 0; j < candidates.length; j++) {
+        const url = absolute(candidates[j]);
+        if (!url || url.indexOf('blob:') === 0) continue;
+        if (/^https?:/i.test(url)) return url;
+      }
+    }
+    return null;
+  };
+
+  // ══════════════════════════════════════════
+  // 3. Resolve what to download for the video currently on screen.
+  //
+  // Priority: network-observed merged file > network-observed
+  // video+audio pair > DOM src > API-harvest cache. The network watcher
+  // only has data AFTER the browser actually requests segments, so if the
+  // user never played/scrubbed the video, prompt them to do that.
+  // ══════════════════════════════════════════
+
+  const resolve = () => {
+    try { if (window._ROUTER_DATA) harvest(window._ROUTER_DATA); } catch (e) {}
+
+    const id = currentId();
+    const cachedMeta = id && cache.get(id);
+    const meta = {
+      desc: cachedMeta ? cachedMeta.desc : '',
+      author: cachedMeta ? cachedMeta.author : '',
+      id: id || String(Date.now()),
+    };
+
+    // Douyin's own API payload carries the real aweme_id — trust it first
+    // when present, since it can't be mis-tagged by scroll/prefetch timing
+    // the way the network-observer's guessed id can.
+    if (cachedMeta && cachedMeta.urls.length) {
+      return Object.assign({}, meta, { urls: cachedMeta.urls.slice(), kind: 'merged' });
+    }
+
+    const bucket = id && mediaByVideo.get(id);
+    if (bucket && bucket.merged.size) {
+      return Object.assign({}, meta, { urls: Array.from(bucket.merged), kind: 'merged' });
+    }
+    if (bucket && (bucket.video.size || bucket.audio.size)) {
+      return Object.assign({}, meta, {
+        videoUrls: Array.from(bucket.video),
+        audioUrls: Array.from(bucket.audio),
+        kind: 'split',
+      });
+    }
+
+    const playerUrl = urlFromDom();
+    if (playerUrl) {
+      return Object.assign({}, meta, { urls: [playerUrl], kind: 'merged' });
+    }
+
+    return null;
+  };
+
+  // ══════════════════════════════════════════
+  // 4. Filename
+  // ══════════════════════════════════════════
+
+  const BACKSLASH = String.fromCharCode(92);
+  const ILLEGAL = BACKSLASH + '/:*?"<>|';
+
+  const slug = (value, max) => {
+    const input = String(value || '');
+    let out = '';
+    let pendingSpace = false;
+    for (let i = 0; i < input.length && out.length < max; i++) {
+      const ch = input[i];
+      if (ch.charCodeAt(0) < 32 || ch === ' ' || ILLEGAL.indexOf(ch) !== -1) {
+        if (out.length && !pendingSpace) { out += ' '; pendingSpace = true; }
+        continue;
+      }
+      out += ch;
+      pendingSpace = false;
+    }
+    return out.trim();
+  };
+
+  const baseName = (info) => {
+    const parts = ['douyin'];
+    const author = slug(info.author, 30);
+    const caption = slug(info.desc, 50);
+    if (author) parts.push(author);
+    if (caption) parts.push(caption);
+    parts.push(info.id);
+    return parts.join('_');
+  };
+
+  const fileName = (info, suffix) => {
+    const base = baseName(info);
+    return (suffix ? base + '_' + suffix : base) + '.mp4';
+  };
+
+  // ══════════════════════════════════════════
+  // 4b. Minimal ZIP writer (STORE only — no compression, no deps).
+  //
+  // Needed because triggering two a.click() downloads from one button
+  // press gets the second one silently blocked by the browser's
+  // "multiple automatic downloads" protection (the user-gesture context
+  // is gone by the time the second network fetch resolves). Bundling
+  // both files into one .zip means only a single download fires.
+  // ══════════════════════════════════════════
+
+  const crcTable = (() => {
+    const table = new Uint32Array(256);
+    for (let n = 0; n < 256; n++) {
+      let c = n;
+      for (let k = 0; k < 8; k++) c = (c & 1) ? (0xEDB88320 ^ (c >>> 1)) : (c >>> 1);
+      table[n] = c >>> 0;
+    }
+    return table;
+  })();
+
+  const crc32 = (bytes) => {
+    let crc = 0xFFFFFFFF;
+    for (let i = 0; i < bytes.length; i++) {
+      crc = crcTable[(crc ^ bytes[i]) & 0xFF] ^ (crc >>> 8);
+    }
+    return (crc ^ 0xFFFFFFFF) >>> 0;
+  };
+
+  const dosDateTime = () => {
+    const d = new Date();
+    const time = ((d.getHours() & 0x1F) << 11) | ((d.getMinutes() & 0x3F) << 5) | ((d.getSeconds() >> 1) & 0x1F);
+    const date = (((d.getFullYear() - 1980) & 0x7F) << 9) | (((d.getMonth() + 1) & 0xF) << 5) | (d.getDate() & 0x1F);
+    return { time, date };
+  };
+
+  // entries: [{ name, blob }] -> Blob (application/zip)
+  const buildZip = async (entries) => {
+    const encoder = new TextEncoder();
+    const localChunks = [];
+    const centralChunks = [];
+    let offset = 0;
+    const { time, date } = dosDateTime();
+
+    for (const entry of entries) {
+      const nameBytes = encoder.encode(entry.name);
+      const dataBytes = new Uint8Array(await entry.blob.arrayBuffer());
+      const crc = crc32(dataBytes);
+      const size = dataBytes.length;
+
+      const local = new DataView(new ArrayBuffer(30));
+      local.setUint32(0, 0x04034b50, true);
+      local.setUint16(4, 20, true);
+      local.setUint16(6, 0, true);
+      local.setUint16(8, 0, true); // STORE = no compression
+      local.setUint16(10, time, true);
+      local.setUint16(12, date, true);
+      local.setUint32(14, crc, true);
+      local.setUint32(18, size, true);
+      local.setUint32(22, size, true);
+      local.setUint16(26, nameBytes.length, true);
+      local.setUint16(28, 0, true);
+
+      localChunks.push(new Uint8Array(local.buffer), nameBytes, dataBytes);
+
+      const central = new DataView(new ArrayBuffer(46));
+      central.setUint32(0, 0x02014b50, true);
+      central.setUint16(4, 20, true);
+      central.setUint16(6, 20, true);
+      central.setUint16(8, 0, true);
+      central.setUint16(10, 0, true);
+      central.setUint16(12, time, true);
+      central.setUint16(14, date, true);
+      central.setUint32(16, crc, true);
+      central.setUint32(20, size, true);
+      central.setUint32(24, size, true);
+      central.setUint16(28, nameBytes.length, true);
+      central.setUint16(30, 0, true);
+      central.setUint16(32, 0, true);
+      central.setUint16(34, 0, true);
+      central.setUint16(36, 0, true);
+      central.setUint32(38, 0, true);
+      central.setUint32(42, offset, true);
+
+      centralChunks.push(new Uint8Array(central.buffer), nameBytes);
+      offset += local.buffer.byteLength + nameBytes.length + dataBytes.length;
+    }
+
+    const centralStart = offset;
+    const centralSize = centralChunks.reduce((sum, c) => sum + c.length, 0);
+
+    const eocd = new DataView(new ArrayBuffer(22));
+    eocd.setUint32(0, 0x06054b50, true);
+    eocd.setUint16(4, 0, true);
+    eocd.setUint16(6, 0, true);
+    eocd.setUint16(8, entries.length, true);
+    eocd.setUint16(10, entries.length, true);
+    eocd.setUint32(12, centralSize, true);
+    eocd.setUint32(16, centralStart, true);
+    eocd.setUint16(20, 0, true);
+
+    return new Blob([...localChunks, ...centralChunks, new Uint8Array(eocd.buffer)], { type: 'application/zip' });
+  };
+
+  // ══════════════════════════════════════════
+  // 5. Fetch -> Blob -> save
+  // ══════════════════════════════════════════
+
+  const toBlob = async (url, onProgress) => {
+    const res = await fetch(absolute(url).replace(/^http:/i, 'https:'));
+    if (!res.ok) throw new Error('HTTP ' + res.status);
+
+    const total = Number(res.headers.get('content-length') || 0);
+    if (!res.body || !total) return await res.blob();
+
+    const reader = res.body.getReader();
+    const chunks = [];
+    let received = 0;
+    for (;;) {
+      const step = await reader.read();
+      if (step.done) break;
+      chunks.push(step.value);
+      received += step.value.length;
+      onProgress(Math.min(99, Math.round((received * 100) / total)));
+    }
+    return new Blob(chunks, { type: res.headers.get('content-type') || 'video/mp4' });
+  };
+
+  const save = (blob, name) => {
+    const objectUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = objectUrl;
+    a.download = name;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(objectUrl), 60000);
+  };
+
+  // ══════════════════════════════════════════
+  // 6. Floating button, isolated in a shadow root
+  // ══════════════════════════════════════════
+
+  const STYLE = \`
+    .btn {
+      width: 48px; height: 48px;
+      border: none; border-radius: 50%;
+      background: #1f2430; color: #fff;
+      font: 600 18px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
+      cursor: pointer;
+      display: flex; align-items: center; justify-content: center;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, .45);
+      transition: transform .15s ease, background .15s ease;
+    }
+    .btn:hover { transform: scale(1.08); }
+    .btn.busy  { background: #2d6cdf; font-size: 13px; cursor: progress; }
+    .btn.done  { background: #23a05a; }
+    .btn.error { background: #d6453d; }
+
+    .note {
+      position: absolute; left: 0; bottom: 58px;
+      width: 260px; padding: 10px 12px;
+      border-radius: 10px;
+      background: #1f2430; color: #f2f4f8;
+      font: 12px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
+      box-shadow: 0 4px 16px rgba(0, 0, 0, .45);
+      opacity: 0; transform: translateY(6px); pointer-events: none;
+      transition: opacity .2s ease, transform .2s ease;
+    }
+    .note.show { opacity: 1; transform: translateY(0); }
+  \`;
+
+  const host = document.createElement('div');
+  host.id = 'injector-dy-saver';
+  host.style.cssText = 'position:fixed;left:18px;bottom:18px;z-index:2147483646;';
+
+  const root = host.attachShadow({ mode: 'open' });
+  root.innerHTML =
+    '<style>' + STYLE + '</style>' +
+    '<button class="btn" type="button" title="Save this video"></button>' +
+    '<div class="note"></div>';
+
+  const btn = root.querySelector('.btn');
+  const note = root.querySelector('.note');
+
+  let busy = false;
+  let resetTimer = 0;
+  let noteTimer = 0;
+
+  const setState = (state, percent) => {
+    clearTimeout(resetTimer);
+    btn.className = 'btn ' + state;
+    if (state === 'busy') {
+      btn.textContent = (percent || 0) + '%';
+    } else if (state === 'done') {
+      btn.textContent = '✓';
+      resetTimer = setTimeout(() => setState('idle'), 2500);
+    } else if (state === 'error') {
+      btn.textContent = '✕';
+      resetTimer = setTimeout(() => setState('idle'), 4000);
+    } else {
+      btn.textContent = '⬇';
+    }
+  };
+
+  const say = (text) => {
+    clearTimeout(noteTimer);
+    note.textContent = text;
+    note.classList.add('show');
+    noteTimer = setTimeout(() => note.classList.remove('show'), 8000);
+  };
+
+  const downloadOne = async (url, name, onProgress) => {
+    const blob = await toBlob(url, onProgress);
+    save(blob, name);
+  };
+
+  const run = async () => {
+    if (busy) return;
+
+    const info = resolve();
+    if (!info) {
+      setState('error');
+      say('Chưa bắt được video nào. Hãy tua/replay hoặc cuộn qua lại video rồi bấm lại — trình duyệt chỉ lộ link khi thực sự tải dữ liệu.');
+      return;
+    }
+
+    busy = true;
+    setState('busy', 0);
+
+    // Case 1: a single merged (video+audio in one file) URL is available —
+    // same simple path as before.
+    if (info.kind === 'merged') {
+      let lastError = null;
+      for (let i = 0; i < info.urls.length; i++) {
+        try {
+          await downloadOne(info.urls[i], fileName(info), (p) => setState('busy', p));
+          busy = false;
+          setState('done');
+          log('saved', fileName(info));
+          return;
+        } catch (err) {
+          lastError = err;
+          log('mirror failed', info.urls[i], err && err.message);
+        }
+      }
+      busy = false;
+      setState('error');
+      say('Tải trực tiếp thất bại (' + ((lastError && lastError.message) || 'network') +
+          '). Đang mở video ở tab mới — bấm chuột phải và chọn "Save video as...".');
+      try { window.open(absolute(info.urls[0]), '_blank', 'noopener'); } catch (e) {}
+      return;
+    }
+
+    // Case 2: Douyin served video and audio as separate adaptive streams.
+    // We can't trigger two a.click() downloads from one button press —
+    // the browser blocks the second one because the user-gesture context
+    // expires while we await the network fetch in between. So instead
+    // we fetch both tracks first, then bundle them into a single .zip
+    // and trigger exactly one download. Mux afterwards with ffmpeg:
+    //   ffmpeg -i *_video.mp4 -i *_audio.mp4 -c copy out.mp4
+    try {
+      const parts = [];
+      if (info.videoUrls && info.videoUrls.length) {
+        const blob = await toBlob(info.videoUrls[0], (p) => setState('busy', Math.round(p / 2)));
+        parts.push({ name: fileName(info, 'video'), blob });
+      }
+      if (info.audioUrls && info.audioUrls.length) {
+        const blob = await toBlob(info.audioUrls[0], (p) => setState('busy', 50 + Math.round(p / 2)));
+        parts.push({ name: fileName(info, 'audio'), blob });
+      }
+      if (!parts.length) throw new Error('no media found');
+
+      const zipBlob = await buildZip(parts);
+      save(zipBlob, baseName(info) + '.zip');
+      busy = false;
+      setState('done');
+      say('Douyin phát video/âm thanh dạng 2 stream tách — đã đóng gói vào 1 file .zip (trình duyệt chặn tải 2 file cùng lúc từ 1 click). Giải nén rồi ghép: ffmpeg -i *_video.mp4 -i *_audio.mp4 -c copy out.mp4');
+      log('saved zip (video+audio) for', info.id);
+    } catch (err) {
+      busy = false;
+      setState('error');
+      say('Tải thất bại: ' + (err && err.message || 'network'));
+    }
+  };
+
+  btn.addEventListener('click', run);
+
+  const mount = () => {
+    if (!host.isConnected && document.body) document.body.appendChild(host);
+  };
+
+  mount();
+  setState('idle');
+  setInterval(mount, 4000);
+
+  window.__injectorDouyinSaver = { mount: mount };
+  log('ready — click the button to save the video you are watching');
+})();
+`,
+  },
+
+  // ══════════════════════════════════════════
+  // 💾 LOCAL STORAGE BACKUP
+  // ══════════════════════════════════════════
+
+  localStorageBackup: {
+    name: "Local Storage Backup",
+    description:
+      "Download a local backup of this site's localStorage for troubleshooting or migration on the same origin.",
+    category: "Storage Backup",
+    verified: true,
+    code: `(function localStorageBackup() {
+  const origin = location.origin;
 
   // ── Collect localStorage ──
   const ls = {};
@@ -1363,80 +849,57 @@ const SCRIPT_TEMPLATES = {
     ls[key] = localStorage.getItem(key);
   }
 
-  // ── Collect sessionStorage ──
-  const ss = {};
-  for (let i = 0; i < sessionStorage.length; i++) {
-    const key = sessionStorage.key(i);
-    ss[key] = sessionStorage.getItem(key);
-  }
-
-  const ckCount = Object.keys(cookies).length;
   const lsCount = Object.keys(ls).length;
-  const ssCount = Object.keys(ss).length;
 
-  if (ckCount === 0 && lsCount === 0) {
-    alert('⚠️ No session data found.\n\nThis page likely uses HttpOnly cookies — cannot export via JavaScript.');
+  if (lsCount === 0) {
+    alert('No localStorage data found for this site.');
     return;
   }
 
-  const payload = JSON.stringify({ domain, cookies, localStorage: ls, sessionStorage: ss }, null, 2);
-  const encoded = btoa(unescape(encodeURIComponent(payload)));
+  const payload = JSON.stringify({ schema: 'injector-storage-backup', version: 1, origin, localStorage: ls }, null, 2);
 
   // ── Show UI ──
   const panel = document.createElement('div');
   panel.style.cssText = \`
-    position:fixed;inset:0;background:rgba(0,0,0,.75);backdrop-filter:blur(4px);
+    position:fixed;inset:0;background:rgba(32,38,50,.28);
     display:flex;align-items:center;justify-content:center;z-index:999999;
     font-family:system-ui,sans-serif;
   \`;
   panel.innerHTML = \`
-    <div style="background:#111520;border:1px solid rgba(61,214,245,.2);border-radius:14px;
+    <div style="background:#f7f8fb;border:1px solid #c8ced8;border-radius:8px;
       padding:24px;width:min(560px,95vw);max-height:85vh;overflow-y:auto;
-      box-shadow:0 24px 60px rgba(0,0,0,.6)">
+      box-shadow:0 18px 48px rgba(32,38,50,.18)">
 
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px">
-        <div style="font-size:16px;font-weight:700;color:#dce3f0">📤 Session Export</div>
-        <span id="wc-ex-close" style="cursor:pointer;color:#ff5a71;font-weight:700;font-size:16px">✕</span>
+        <div style="font-size:16px;font-weight:700;color:#202632">Local Storage Backup</div>
+        <span id="wc-ex-close" style="cursor:pointer;color:#687386;font-weight:700;font-size:16px">×</span>
       </div>
 
-      <div style="background:rgba(245,166,35,.07);border:1px solid rgba(245,166,35,.2);
-        border-radius:8px;padding:10px 13px;margin-bottom:16px;font-size:12px;color:#9ba8c4;line-height:1.6">
-        ⚠️ <strong style="color:#f5a623">Warning:</strong>
-        This code lets the recipient log in as you.
-        <strong style="color:#dce3f0">Only send to people you truly trust.</strong>
-        Session can expire at any time.
+      <div style="background:#eef1f6;border:1px solid #c8ced8;
+        border-radius:4px;padding:10px 13px;margin-bottom:16px;font-size:12px;color:#4b5669;line-height:1.6">
+        This backup contains localStorage only. Keep the downloaded file private because it may contain sensitive application data.
       </div>
 
-      <div style="display:flex;gap:10px;margin-bottom:14px">
-        <div style="flex:1;background:#1c2133;border:1px solid rgba(255,255,255,.07);border-radius:8px;padding:12px;text-align:center">
-          <div style="font-size:20px;font-weight:700;color:#3dd6f5">\${ckCount}</div>
-          <div style="font-size:10px;color:#5a6480;margin-top:2px">Cookies</div>
-        </div>
-        <div style="flex:1;background:#1c2133;border:1px solid rgba(255,255,255,.07);border-radius:8px;padding:12px;text-align:center">
-          <div style="font-size:20px;font-weight:700;color:#7c6cf8">\${lsCount}</div>
-          <div style="font-size:10px;color:#5a6480;margin-top:2px">LocalStorage</div>
-        </div>
-        <div style="flex:1;background:#1c2133;border:1px solid rgba(255,255,255,.07);border-radius:8px;padding:12px;text-align:center">
-          <div style="font-size:20px;font-weight:700;color:#2dd4a0">\${ssCount}</div>
-          <div style="font-size:10px;color:#5a6480;margin-top:2px">SessionStorage</div>
-        </div>
+      <div style="background:#fff;border:1px solid #c8ced8;border-radius:4px;padding:12px;text-align:center;margin-bottom:14px">
+        <div style="font-size:20px;font-weight:700;color:#2456c5">\${lsCount}</div>
+        <div style="font-size:10px;color:#687386;margin-top:2px">LocalStorage items</div>
       </div>
 
       <div style="font-size:11px;font-weight:600;color:#5a6480;margin-bottom:6px;text-transform:uppercase;letter-spacing:.07em">
-        Session Code — send this to recipient
+        Backup preview
       </div>
-      <textarea id="wc-ex-code" readonly style="width:100%;height:100px;background:#0c0e14;border:1px solid rgba(255,255,255,.1);
-        border-radius:8px;padding:10px;color:#3dd6f5;font-family:'Courier New',monospace;font-size:11px;
-        resize:none;outline:none;word-break:break-all;line-height:1.5">\${encoded}</textarea>
+      <textarea id="wc-ex-code" readonly style="width:100%;height:100px;background:#fff;border:1px solid #c8ced8;
+        border-radius:4px;padding:10px;color:#202632;font-family:ui-monospace,monospace;font-size:11px;
+        resize:none;outline:none;word-break:break-all;line-height:1.5"></textarea>
 
       <div style="display:flex;gap:8px;margin-top:12px">
-        <button id="wc-ex-copy" style="flex:1;padding:10px;background:linear-gradient(135deg,#3dd6f5,#7c6cf8);
-          border:none;border-radius:8px;color:#0b0d13;font-weight:700;font-size:13px;cursor:pointer">
-          ⎘ Copy Session Code
+        <button id="wc-ex-copy" style="flex:1;padding:10px;background:#fff;
+          border:1px solid #c8ced8;border-radius:4px;color:#202632;font-weight:700;font-size:13px;cursor:pointer">
+          Copy backup
         </button>
-        <button id="wc-ex-dl" style="padding:10px 16px;background:#1c2133;border:1px solid rgba(255,255,255,.1);
-          border-radius:8px;color:#9ba8c4;font-size:13px;cursor:pointer">
-          ↓ Save File
+        <button id="wc-ex-dl" style="padding:10px 16px;background:#2456c5;border:1px solid #2456c5;
+          border-radius:4px;color:#fff;font-size:13px;font-weight:700;cursor:pointer">
+          Download backup
         </button>
       </div>
     </div>
@@ -1444,42 +907,50 @@ const SCRIPT_TEMPLATES = {
 
   document.body.appendChild(panel);
 
-  document.getElementById('wc-ex-close').onclick = () => panel.remove();
+  const $ = (selector) => panel.querySelector(selector);
+  $('#wc-ex-code').value = payload;
+
+  $('#wc-ex-close').onclick = () => panel.remove();
   panel.addEventListener('click', e => { if (e.target === panel) panel.remove(); });
 
-  document.getElementById('wc-ex-copy').onclick = function() {
-    navigator.clipboard.writeText(encoded).then(() => {
-      this.textContent = '✓ Copied!';
-      setTimeout(() => { this.textContent = '⎘ Copy Session Code'; }, 2000);
+  $('#wc-ex-copy').onclick = function() {
+    const button = this;
+    navigator.clipboard.writeText(payload).then(() => {
+      button.textContent = 'Copied';
+      setTimeout(() => { button.textContent = 'Copy backup'; }, 2000);
+    }).catch(() => {
+      $('#wc-ex-code').select();
+      button.textContent = 'Copy failed - text selected';
+      setTimeout(() => { button.textContent = 'Copy backup'; }, 2500);
     });
   };
 
-  document.getElementById('wc-ex-dl').onclick = () => {
+  $('#wc-ex-dl').onclick = () => {
     const blob = new Blob([payload], { type: 'application/json' });
     const a = document.createElement('a');
     a.href = URL.createObjectURL(blob);
-    a.download = \`session-\${domain}-\${Date.now()}.json\`;
+    a.download = \`injector-storage-\${location.hostname}-\${Date.now()}.json\`;
     a.click();
     URL.revokeObjectURL(a.href);
   };
 
   // Auto-select when clicking textarea
-  document.getElementById('wc-ex-code').onclick = function() { this.select(); };
+  $('#wc-ex-code').onclick = function() { this.select(); };
 })();`,
   },
 
-  sessionImport: {
-    name: "Session Importer",
+  localStorageRestore: {
+    name: "Local Storage Restore",
     description:
-      "Import session code exported from Session Exporter to log into an account without typing the password.",
-    category: "🔑 Session Sharing",
+      "Restore a localStorage backup on the exact same site origin, then reload the page.",
+    category: "Storage Backup",
     verified: true,
-    code: `(function sessionImport() {
-  const domain = location.hostname;
+    code: `(function localStorageRestore() {
+  const origin = location.origin;
 
-  // ── Apply session data ──
+  // ── Apply local backup data ──
   function applySession(payload) {
-    let imported = { cookies: 0, localStorage: 0, sessionStorage: 0, skipped: 0 };
+    let imported = { localStorage: 0, skipped: 0 };
 
     // Import localStorage
     if (payload.localStorage) {
@@ -1489,145 +960,166 @@ const SCRIPT_TEMPLATES = {
       });
     }
 
-    // Import sessionStorage
-    if (payload.sessionStorage) {
-      Object.entries(payload.sessionStorage).forEach(([k, v]) => {
-        try { sessionStorage.setItem(k, v); imported.sessionStorage++; }
-        catch { imported.skipped++; }
-      });
-    }
-
-    // Import cookies
-    // Note: HttpOnly/Secure/SameSite cookies need server set — JS can only set regular cookies
-    if (payload.cookies) {
-      Object.entries(payload.cookies).forEach(([k, v]) => {
-        try {
-          // Set with path=/ and max-age 7 days
-          document.cookie = \`\${k}=\${v}; path=/; max-age=604800; SameSite=Lax\`;
-          imported.cookies++;
-        } catch { imported.skipped++; }
-      });
-    }
-
     return imported;
   }
 
   // ── UI ──
   const panel = document.createElement('div');
   panel.style.cssText = \`
-    position:fixed;inset:0;background:rgba(0,0,0,.75);backdrop-filter:blur(4px);
+    position:fixed;inset:0;background:rgba(32,38,50,.28);
     display:flex;align-items:center;justify-content:center;z-index:999999;
     font-family:system-ui,sans-serif;
   \`;
   panel.innerHTML = \`
-    <div style="background:#111520;border:1px solid rgba(124,108,248,.2);border-radius:14px;
-      padding:24px;width:min(520px,95vw);box-shadow:0 24px 60px rgba(0,0,0,.6)">
+    <div style="background:#f7f8fb;border:1px solid #c8ced8;border-radius:8px;
+      padding:24px;width:min(520px,95vw);box-shadow:0 18px 48px rgba(32,38,50,.18)">
 
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px">
-        <div style="font-size:16px;font-weight:700;color:#dce3f0">📥 Session Import</div>
-        <span id="wc-im-close" style="cursor:pointer;color:#ff5a71;font-weight:700;font-size:16px">✕</span>
+        <div style="font-size:16px;font-weight:700;color:#202632">Local Storage Restore</div>
+        <span id="wc-im-close" style="cursor:pointer;color:#687386;font-weight:700;font-size:16px">×</span>
       </div>
 
-      <div style="background:rgba(255,90,113,.06);border:1px solid rgba(255,90,113,.2);
-        border-radius:8px;padding:10px 13px;margin-bottom:16px;font-size:12px;color:#9ba8c4;line-height:1.6">
-        ⚠️ <strong style="color:#ff5a71">Only import session code from people you trust.</strong>
-        Importing session from unknown sources can compromise your account.
+      <div style="background:#eef1f6;border:1px solid #c8ced8;
+        border-radius:4px;padding:10px 13px;margin-bottom:16px;font-size:12px;color:#4b5669;line-height:1.6">
+        Only backups created for this exact site origin can be restored. Existing keys with the same name will be replaced. Only import backups you created or received from a source you trust.
       </div>
 
       <div style="font-size:11px;font-weight:600;color:#5a6480;margin-bottom:6px;text-transform:uppercase;letter-spacing:.07em">
-        Paste Session Code here
+        Paste backup JSON
       </div>
-      <textarea id="wc-im-input" placeholder="Paste session code here..." style="width:100%;height:100px;
-        background:#0c0e14;border:1px solid rgba(255,255,255,.1);border-radius:8px;
-        padding:10px;color:#dce3f0;font-family:'Courier New',monospace;font-size:11px;
+      <textarea id="wc-im-input" placeholder="Paste backup JSON" style="width:100%;height:100px;
+        background:#fff;border:1px solid #c8ced8;border-radius:4px;
+        padding:10px;color:#202632;font-family:ui-monospace,monospace;font-size:11px;
         resize:none;outline:none;line-height:1.5;margin-bottom:8px"></textarea>
 
-      <div id="wc-im-preview" style="display:none;background:#1c2133;border:1px solid rgba(255,255,255,.07);
-        border-radius:8px;padding:12px;margin-bottom:12px;font-size:12px;color:#9ba8c4;line-height:1.7"></div>
+      <div id="wc-im-preview" style="display:none;background:#fff;border:1px solid #c8ced8;
+        border-radius:4px;padding:12px;margin-bottom:12px;font-size:12px;color:#4b5669;line-height:1.7"></div>
 
-      <div id="wc-im-domain-warn" style="display:none;background:rgba(245,166,35,.07);
-        border:1px solid rgba(245,166,35,.2);border-radius:8px;padding:10px 13px;
-        margin-bottom:12px;font-size:12px;color:#f5a623"></div>
+      <div id="wc-im-domain-warn" style="display:none;background:#fff4dd;
+        border:1px solid #d9b65b;border-radius:4px;padding:10px 13px;
+        margin-bottom:12px;font-size:12px;color:#74510a"></div>
 
       <div style="display:flex;gap:8px">
-        <button id="wc-im-preview-btn" style="flex:1;padding:10px;background:#1c2133;
-          border:1px solid rgba(255,255,255,.1);border-radius:8px;color:#9ba8c4;font-size:13px;cursor:pointer">
-          🔍 Preview
+        <button id="wc-im-preview-btn" style="flex:1;padding:10px;background:#fff;
+          border:1px solid #c8ced8;border-radius:4px;color:#202632;font-size:13px;cursor:pointer">
+          Validate backup
         </button>
-        <button id="wc-im-apply" disabled style="flex:2;padding:10px;background:rgba(124,108,248,.3);
-          border:none;border-radius:8px;color:#9ba8c4;font-weight:700;font-size:13px;cursor:not-allowed;
+        <button id="wc-im-apply" disabled style="flex:2;padding:10px;background:#c8ced8;
+          border:1px solid #c8ced8;border-radius:4px;color:#687386;font-weight:700;font-size:13px;cursor:not-allowed;
           transition:all .2s">
-          📥 Import & Reload
+          Restore and reload
         </button>
       </div>
     </div>
   \`;
 
   document.body.appendChild(panel);
-  document.getElementById('wc-im-close').onclick = () => panel.remove();
+  const $ = (selector) => panel.querySelector(selector);
+  $('#wc-im-close').onclick = () => panel.remove();
   panel.addEventListener('click', e => { if (e.target === panel) panel.remove(); });
 
   let parsedPayload = null;
 
-  document.getElementById('wc-im-preview-btn').onclick = () => {
-    const raw = document.getElementById('wc-im-input').value.trim();
+  $('#wc-im-preview-btn').onclick = () => {
+    const raw = $('#wc-im-input').value.trim();
     if (!raw) return;
 
     try {
-      const decoded = decodeURIComponent(escape(atob(raw)));
-      parsedPayload  = JSON.parse(decoded);
-    } catch {
-      // Try parse directly if raw JSON (from downloaded file)
-      try { parsedPayload = JSON.parse(raw); }
-      catch {
-        document.getElementById('wc-im-preview').style.display = 'block';
-        document.getElementById('wc-im-preview').innerHTML =
-          '<span style="color:#ff5a71">❌ Invalid session code. Please check again.</span>';
-        return;
+      parsedPayload = JSON.parse(raw);
+      if (!parsedPayload || parsedPayload.schema !== 'injector-storage-backup' || parsedPayload.version !== 1 || !parsedPayload.localStorage || typeof parsedPayload.localStorage !== 'object') {
+        throw new Error('This is not a valid Local Storage Backup file.');
       }
+    } catch (error) {
+      const preview = $('#wc-im-preview');
+      preview.style.display = 'block';
+      preview.textContent = error.message;
+      preview.style.color = '#b52b47';
+      return;
     }
 
-    const ck = Object.keys(parsedPayload.cookies || {}).length;
     const ls = Object.keys(parsedPayload.localStorage || {}).length;
-    const ss = Object.keys(parsedPayload.sessionStorage || {}).length;
-    const srcDomain = parsedPayload.domain || 'unknown';
+    const srcOrigin = parsedPayload.origin;
 
-    const preview = document.getElementById('wc-im-preview');
+    const preview = $('#wc-im-preview');
     preview.style.display = 'block';
-    preview.innerHTML = \`
-      <div style="margin-bottom:8px;font-weight:600;color:#dce3f0">📋 Session info:</div>
-      <div>🌐 Source domain: <strong style="color:#3dd6f5">\${srcDomain}</strong></div>
-      <div>🍪 Cookies: <strong style="color:#3dd6f5">\${ck}</strong></div>
-      <div>💾 LocalStorage: <strong style="color:#7c6cf8">\${ls}</strong> keys</div>
-      <div>📋 SessionStorage: <strong style="color:#2dd4a0">\${ss}</strong> keys</div>
-    \`;
-    // Domain mismatch warning
-    const domainWarn = document.getElementById('wc-im-domain-warn');
-    if (srcDomain !== domain) {
+    preview.style.color = '#4b5669';
+    preview.textContent = '';
+    const heading = document.createElement('div');
+    heading.style.cssText = 'margin-bottom:8px;font-weight:600;color:#202632';
+    heading.textContent = 'Backup ready';
+    const originRow = document.createElement('div');
+    originRow.textContent = 'Origin: ' + String(srcOrigin);
+    const storageRow = document.createElement('div');
+    storageRow.textContent = 'LocalStorage: ' + ls + ' keys';
+    preview.append(heading, originRow, storageRow);
+    const domainWarn = $('#wc-im-domain-warn');
+    if (srcOrigin !== origin) {
       domainWarn.style.display = 'block';
-      domainWarn.innerHTML = '\\u26a0\\ufe0f This session was exported from <strong>' + srcDomain + '</strong> but you\\'re on <strong>' + domain + '</strong>. Different domains \\u2014 session may not work.';
-    } else {
-      domainWarn.style.display = 'none';
+      domainWarn.innerHTML = 'This backup belongs to a different origin and cannot be restored here.';
+      return;
     }
+    domainWarn.style.display = 'none';
 
     // Unlock Import button
-    const applyBtn = document.getElementById('wc-im-apply');
+    const applyBtn = $('#wc-im-apply');
     applyBtn.disabled = false;
-    applyBtn.style.background = 'linear-gradient(135deg,#7c6cf8,#3dd6f5)';
-    applyBtn.style.color = '#0b0d13';
+    applyBtn.style.background = '#2456c5';
+    applyBtn.style.borderColor = '#2456c5';
+    applyBtn.style.color = '#fff';
     applyBtn.style.cursor = 'pointer';
   };
 
-  document.getElementById('wc-im-apply').onclick = () => {
-    if (!parsedPayload) return;
+  $('#wc-im-apply').onclick = () => {
+    if (!parsedPayload || parsedPayload.origin !== origin) return;
     const result = applySession(parsedPayload);
 
-    const applyBtn = document.getElementById('wc-im-apply');
-    applyBtn.textContent = '✓ Imported ' + (result.cookies + result.localStorage + result.sessionStorage) + ' items — Reloading...';
+    const applyBtn = $('#wc-im-apply');
+    applyBtn.textContent = 'Restored ' + result.localStorage + ' items. Reloading...';
     applyBtn.disabled = true;
 
     setTimeout(() => location.reload(), 1200);
   };
+})();`,
+  },
+
+  telegramNotificationSample: {
+    name: "Telegram Notification Sample",
+    description:
+      "Send a test message through Injector's approved request API. Add your bot token and chat ID before enabling it.",
+    category: "📣 Notifications",
+    verified: true,
+    executionContext: "isolated",
+    networkPermissions: ["https://api.telegram.org"],
+    code: `(async function telegramNotificationSample() {
+  'use strict';
+
+  // Create a bot with @BotFather, then replace both values below.
+  const BOT_TOKEN = 'PASTE_YOUR_BOT_TOKEN';
+  const CHAT_ID = 'PASTE_YOUR_CHAT_ID';
+
+  if (BOT_TOKEN.startsWith('PASTE_') || CHAT_ID.startsWith('PASTE_')) {
+    console.warn('[Injector] Add your Telegram bot token and chat ID first.');
+    return;
+  }
+
+  const message = [
+    '<b>Injector test message</b>',
+    'Page: ' + document.title,
+    'URL: ' + location.href,
+    'Sent: ' + new Date().toLocaleString(),
+  ].join('\\n');
+
+  try {
+    const response = await Injector.request({
+      url: 'https://api.telegram.org/bot' + BOT_TOKEN + '/sendMessage',
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: { chat_id: CHAT_ID, text: message, parse_mode: 'HTML' },
+    });
+    console.log('[Injector] Telegram notification sent:', response.status);
+  } catch (error) {
+    console.error('[Injector] Telegram notification failed:', error.message);
+  }
 })();`,
   },
 };

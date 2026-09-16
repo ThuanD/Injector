@@ -241,7 +241,7 @@ class OptionsManager {
     const overlay = this.makeOverlay();
     overlay.querySelector('.modal').innerHTML = `
       <div class="modal-header">
-        <div class="modal-title">${editId ? '✏ Edit Script' : '＋ New Script'}</div>
+        <div class="modal-title">${editId ? 'Edit Script' : 'New Script'}</div>
         <button class="modal-close close-btn">✕</button>
       </div>
       <div class="form-grid">
@@ -267,14 +267,28 @@ class OptionsManager {
           <label class="form-label">Description</label>
           <textarea id="f-desc" class="form-textarea" rows="2" placeholder="What does this script do?">${this.esc(s?.description || '')}</textarea>
         </div>
+        <div class="form-group">
+          <label class="form-label">Execution context</label>
+          <select id="f-context" class="form-input">
+            <option value="main" ${s?.executionContext !== 'isolated' ? 'selected' : ''}>Main world (default)</option>
+            <option value="isolated" ${s?.executionContext === 'isolated' ? 'selected' : ''}>Isolated world (Injector API)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Approved API endpoints</label>
+          <textarea id="f-endpoints" class="form-textarea" rows="2" placeholder="https://api.example.com">${this.esc((s?.networkPermissions || []).join('\n'))}</textarea>
+        </div>
+        <div class="form-group full">
+          <div class="pattern-hint">Isolated scripts can call <code>Injector.request({ url, method, headers, body })</code> for approved APIs and webhooks. Add one endpoint origin per line; the response includes <code>ok</code>, <code>status</code>, <code>headers</code>, and <code>data</code>.</div>
+        </div>
         <div class="form-group full">
           <label class="form-label">JavaScript Code <span class="req">*</span></label>
           <div class="code-warning">
             <div class="code-warning-icon">⚠️</div>
             <div class="code-warning-text">
               <strong>Only paste code from trusted sources.</strong>
-              This script can read all data on the page — including passwords and cookies.
-              Not sure what this code does? <a href="#" onclick="document.querySelector('[data-page=\'guide\']').click();return false">Learn more →</a>
+              This script can access page content and JavaScript-accessible browser storage on matching sites.
+              Not sure what this code does? <a href="#" onclick="document.querySelector('[data-page=\'guide\']').click();return false">Read guide</a>
             </div>
           </div>
           <textarea id="f-code" class="form-textarea code" placeholder="// Your JavaScript code here…">${this.esc(s?.code || '')}</textarea>
@@ -295,7 +309,7 @@ class OptionsManager {
       </div>
       <div class="modal-actions">
         <button class="modal-btn cancel close-btn">Cancel</button>
-        <button class="modal-btn save save-btn">${editId ? '💾 Update' : '＋ Add Script'}</button>
+        <button class="modal-btn save save-btn">${editId ? 'Update script' : 'Add script'}</button>
       </div>
     `;
 
@@ -309,9 +323,10 @@ class OptionsManager {
   openModalWithTemplate(tpl) {
     this.editId = null;
     const overlay = this.makeOverlay();
+    overlay.dataset.destinationAfterSave = 'scripts';
     overlay.querySelector('.modal').innerHTML = `
       <div class="modal-header">
-        <div class="modal-title">📋 Add from Template</div>
+        <div class="modal-title">Add from Template</div>
         <button class="modal-close close-btn">✕</button>
       </div>
       <div style="font-size:12px;color:var(--muted);margin-bottom:18px;padding:8px 12px;background:rgba(61,214,245,.06);border:1px solid rgba(61,214,245,.15);border-radius:7px">
@@ -320,15 +335,51 @@ class OptionsManager {
       <div class="form-grid">
         <div class="form-group">
           <label class="form-label">Script Name <span class="req">*</span></label>
-          <input type="text" id="f-name" class="form-input" value="${this.esc(tpl.name)}">
+          <input type="text" id="f-name" class="form-input" placeholder="My Script" value="${this.esc(tpl.name)}">
         </div>
         <div class="form-group">
           <label class="form-label">URL Pattern <span class="req">*</span></label>
           <input type="text" id="f-pattern" class="form-input" placeholder="*.example.com">
         </div>
-        <div class="form-group">
+        <div class="form-group full">
+          <div class="pattern-hint">
+            <strong style="color:var(--text)">Pattern examples:</strong>
+            &nbsp;
+            <code>*</code> all sites &nbsp;·&nbsp;
+            <code>*.example.com</code> subdomains &nbsp;·&nbsp;
+            <code>https://example.com/*</code> path &nbsp;·&nbsp;
+            <code>example.com/blog/*</code> sub-path
+          </div>
+        </div>
+        <div class="form-group full">
           <label class="form-label">Description</label>
-          <textarea id="f-desc" class="form-textarea" rows="2">${this.esc(tpl.description)}</textarea>
+          <textarea id="f-desc" class="form-textarea" rows="2" placeholder="What does this script do?">${this.esc(tpl.description)}</textarea>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Execution context</label>
+          <select id="f-context" class="form-input">
+            <option value="main" ${tpl.executionContext !== 'isolated' ? 'selected' : ''}>Main world (default)</option>
+            <option value="isolated" ${tpl.executionContext === 'isolated' ? 'selected' : ''}>Isolated world (Injector API)</option>
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label">Approved API endpoints</label>
+          <textarea id="f-endpoints" class="form-textarea" rows="2" placeholder="https://api.example.com">${this.esc((tpl.networkPermissions || []).join('\n'))}</textarea>
+        </div>
+        <div class="form-group full">
+          <div class="pattern-hint">Isolated scripts can call <code>Injector.request({ url, method, headers, body })</code> for approved APIs and webhooks. Add one endpoint origin per line; the response includes <code>ok</code>, <code>status</code>, <code>headers</code>, and <code>data</code>.</div>
+        </div>
+        <div class="form-group full">
+          <label class="form-label">JavaScript Code <span class="req">*</span></label>
+          <div class="code-warning">
+            <div class="code-warning-icon">⚠️</div>
+            <div class="code-warning-text">
+              <strong>Only paste code from trusted sources.</strong>
+              This script can access page content and JavaScript-accessible browser storage on matching sites.
+              Not sure what this code does? <a href="#" onclick="document.querySelector('[data-page=\'guide\']').click();return false">Read guide</a>
+            </div>
+          </div>
+          <textarea id="f-code" class="form-textarea code" placeholder="// Your JavaScript code here…">${this.esc(tpl.code)}</textarea>
         </div>
         <div class="form-group">
           <label class="checkbox-label">
@@ -337,28 +388,18 @@ class OptionsManager {
             Enable this script (run automatically on matching pages)
           </label>
         </div>
-        <div class="form-group full">
-          <label class="form-label">JavaScript Code <span class="req">*</span></label>
-          <div class="code-warning">
-            <div class="code-warning-icon">⚠️</div>
-            <div class="code-warning-text">
-              <strong>Only paste code from trusted sources.</strong>
-              The script can read all data on the page — including passwords and cookies.
-              Are you sure the code is safe? <a href="#" onclick="document.querySelector('[data-page=\'guide\']').click();return false">Read guide →</a>
-            </div>
-          </div>
-          <textarea id="f-code" class="form-textarea code">${this.esc(tpl.code)}</textarea>
+        <div class="form-group">
+          <label class="confirm-row" id="secConfirmRow">
+            <input type="checkbox" id="secConfirm">
+            <span class="confirm-row-label">I understand this script will run on the specified website and <strong>I trust this code is safe</strong>${tpl.verified
+              ? ' <span style="color:var(--success);font-size:11px">(✓ verified — individually tested)</span>'
+              : ' <span style="color:var(--warn);font-size:11px">(curated, but not individually QA-tested — read the code first)</span>'}</span>
+          </label>
         </div>
-        <label class="confirm-row" id="secConfirmRow">
-          <input type="checkbox" id="secConfirm">
-          <span class="confirm-row-label">I understand this script will run on the specified website and <strong>I trust this code is safe</strong>${tpl.verified
-            ? ' <span style="color:var(--success);font-size:11px">(✓ verified — individually tested)</span>'
-            : ' <span style="color:var(--warn);font-size:11px">(curated, but not individually QA-tested — read the code first)</span>'}</span>
-        </label>
       </div>
       <div class="modal-actions">
         <button class="modal-btn cancel close-btn">Cancel</button>
-        <button class="modal-btn save save-btn">＋ Add Script</button>
+        <button class="modal-btn save save-btn">Add script</button>
       </div>
     `;
     overlay.querySelectorAll('.close-btn').forEach(b => b.addEventListener('click', () => overlay.remove()));
@@ -374,6 +415,9 @@ class OptionsManager {
     const desc    = overlay.querySelector('#f-desc').value.trim();
     const code    = overlay.querySelector('#f-code').value.trim();
     const enabled = overlay.querySelector('#f-enabled').checked;
+    const executionContext = overlay.querySelector('#f-context').value;
+    const endpointLines = overlay.querySelector('#f-endpoints').value.split('\n').map(value => value.trim()).filter(Boolean);
+    let networkPermissions;
 
     if (!name || !pattern || !code) {
       this.toast('Please fill in Name, Pattern and Code', 'error');
@@ -396,7 +440,25 @@ class OptionsManager {
       return;
     }
 
-    const scriptData = { name, description: desc, code, pattern, enabled };
+    try {
+      networkPermissions = [...new Set(endpointLines.map((value) => {
+        const endpoint = new URL(value);
+        if (!/^https?:$/.test(endpoint.protocol) || endpoint.origin !== value.replace(/\/$/, '')) {
+          throw new Error('use an HTTP(S) origin such as https://api.example.com');
+        }
+        return endpoint.origin;
+      }))];
+    } catch (error) {
+      this.toast('Invalid approved endpoint: ' + error.message, 'error');
+      return;
+    }
+
+    if (networkPermissions.length && executionContext !== 'isolated') {
+      this.toast('API endpoints require the Isolated world context', 'error');
+      return;
+    }
+
+    const scriptData = { name, description: desc, code, pattern, enabled, executionContext, networkPermissions };
     const oldId = this.editId;
 
     const saveBtn = overlay.querySelector('.save-btn');
@@ -435,6 +497,7 @@ class OptionsManager {
         }
         await this.loadScripts();
         overlay.remove();
+        if (overlay.dataset.destinationAfterSave) this.goTo(overlay.dataset.destinationAfterSave);
         this.toast(`"${name}" ${oldId ? 'updated' : 'added'} ✓`, 'success');
       });
     });
@@ -566,32 +629,30 @@ class OptionsManager {
         <div class="sc-name" style="margin-bottom:6px;font-size:14px">${highlight(tpl.name)}</div>
         <div class="sc-desc" style="margin-bottom:12px;-webkit-line-clamp:3">${highlight(tpl.description)}</div>
         <div class="sc-actions">
-          <button class="sc-btn use-tpl" style="flex:2">＋ Use Template</button>
-          <button class="sc-btn preview-tpl">👁</button>
+          <button class="sc-btn use-tpl" style="flex:1">Use template</button>
+          <button class="sc-btn preview-tpl" style="flex:1">Review code</button>
         </div>
       `;
 
       card.querySelector('.use-tpl').addEventListener('click', () => {
-        this.goTo('scripts');
         this.openModalWithTemplate(tpl);
       });
       card.querySelector('.preview-tpl').addEventListener('click', () => {
         const ov = this.makeOverlay();
         ov.querySelector('.modal').innerHTML = `
           <div class="modal-header">
-            <div class="modal-title">👁 ${this.esc(tpl.name)}</div>
+            <div class="modal-title">Review code: ${this.esc(tpl.name)}</div>
             <button class="modal-close close-btn">✕</button>
           </div>
           <pre class="code-view">${this.esc(tpl.code)}</pre>
           <div class="modal-actions">
             <button class="modal-btn cancel close-btn">Close</button>
-            <button class="modal-btn save use-btn">＋ Use This Template</button>
+            <button class="modal-btn save use-btn">Use template</button>
           </div>
         `;
         ov.querySelectorAll('.close-btn').forEach(b => b.addEventListener('click', () => ov.remove()));
         ov.querySelector('.use-btn').addEventListener('click', () => {
           ov.remove();
-          this.goTo('scripts');
           this.openModalWithTemplate(tpl);
         });
         ov.addEventListener('click', e => { if (e.target === ov) ov.remove(); });
@@ -808,6 +869,9 @@ Return to me a complete code block without detailed explanations.`,
       setTimeout(() => { if (this.scripts[id]) this.openModal(id); }, 300);
     }
     if (p.has('action') && p.get('action') === 'add') {
+      p.delete('action');
+      const query = p.toString();
+      history.replaceState(null, '', location.pathname + (query ? '?' + query : '') + location.hash);
       setTimeout(() => this.openModal(), 200);
     }
   }

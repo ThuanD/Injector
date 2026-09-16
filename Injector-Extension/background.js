@@ -158,13 +158,13 @@ class BackgroundScriptManager {
             sendResponse,
           );
           break;
-        case "sendTelegram":
-          await this.sendTelegramMessage(
-            request.botToken,
-            request.chatId,
-            request.message,
+        case "networkRequest":
+          await this.makeNetworkRequest(
+            request.scriptId,
+            request.request,
             sendResponse,
           );
+          break;
         default:
           sendResponse({ error: "Unknown action" });
       }
@@ -610,62 +610,89 @@ class BackgroundScriptManager {
     sendResponse({ success: true });
   }
 
-  /**
-   * Send Telegram notification via Bot API
-   * 
-   * WHY THIS FUNCTION EXISTS IN BACKGROUND SCRIPT:
-   * ==========================================
-   * Content scripts (where templates run) are restricted by CSP (Content Security Policy):
-   * 1. External API calls like fetch('https://api.telegram.org/...') are blocked on many websites
-   * 2. CORS restrictions prevent cross-origin requests from content scripts
-   * 3. HTTPS pages cannot call HTTP APIs due to mixed content policies
-   * 
-   * ARCHITECTURE FLOW:
-   * Template (content script) -> dispatchEvent -> Content script listener -> 
-   * chrome.runtime.sendMessage() -> Background script -> fetch(api.telegram.org)
-   * 
-   * BACKGROUND SCRIPT ADVANTAGES:
-   * - No CSP restrictions for external API calls
-   * - Full permissions from manifest.json
-   * - Centralized logging and error handling
-   * - Secure: Bot tokens never exposed in content script context
-   * 
-   * @param {string} botToken - Telegram bot token
-   * @param {string} chatId - Telegram chat ID  
-   * @param {string} message - Message to send
-   * @param {Function} sendResponse - Response callback
-   */
-  async sendTelegramMessage(botToken, chatId, message, sendResponse) {
-    try {
-      const url = `https://api.telegram.org/bot${botToken}/sendMessage`;
+  async makeNetworkRequest(scriptId, request, sendResponse) {
+    const allowedMethods = new Set(["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD"]);
+    const blockedHeaders = new Set(["cookie", "host", "origin", "referer"]);
 
-      const response = await fetch(url, {
-        method: "POST",
-        headers: {
-          "Content-Type": "application/json",
-        },
-        body: JSON.stringify({
-          chat_id: chatId,
-          text: message,
-          parse_mode: "HTML",
-        }),
+    try {
+      if (!scriptId || !request || typeof request !== "object") {
+        throw new Error("Invalid network request");
+      }
+
+      const { userScripts } = await chrome.storage.local.get("userScripts");
+      const script = userScripts?.[scriptId];
+      if (!script || script.enabled === false || script.executionContext !== "isolated") {
+        throw new Error("This script is not allowed to make network requests");
+      }
+
+      const url = new URL(request.url);
+      if (!/^https?:$/.test(url.protocol)) {
+        throw new Error("Only HTTP(S) endpoints are supported");
+      }
+
+      const allowedOrigins = Array.isArray(script.networkPermissions)
+        ? script.networkPermissions
+        : [];
+      if (!allowedOrigins.includes(url.origin)) {
+        throw new Error(`Endpoint is not approved for this script: ${url.origin}`);
+      }
+
+      const method = String(request.method || "GET").toUpperCase();
+      if (!allowedMethods.has(method)) {
+        throw new Error(`Unsupported HTTP method: ${method}`);
+      }
+
+      const headers = new Headers();
+      Object.entries(request.headers || {}).forEach(([name, value]) => {
+        const normalized = name.toLowerCase();
+        if (
+          blockedHeaders.has(normalized) ||
+          normalized.startsWith("sec-") ||
+          normalized.startsWith("proxy-")
+        ) {
+          return;
+        }
+        headers.set(name, String(value));
       });
 
-      const result = await response.json();
-
-      if (response.ok) {
-        this.addLog("Telegram notification sent", "telegram", "success");
-        sendResponse({ success: true, data: result });
-      } else {
-        this.addLog("Telegram notification failed", "telegram", "error");
-        sendResponse({
-          success: false,
-          error: result.description || "Unknown error",
-        });
+      let body;
+      if (request.body !== undefined && request.body !== null && method !== "GET" && method !== "HEAD") {
+        body = typeof request.body === "string" ? request.body : JSON.stringify(request.body);
+        if (body.length > 64 * 1024) {
+          throw new Error("Request body exceeds 64 KB");
+        }
+        if (!headers.has("Content-Type") && typeof request.body === "object") {
+          headers.set("Content-Type", "application/json");
+        }
       }
+
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 15_000);
+      const response = await fetch(url, {
+        method,
+        headers,
+        body,
+        credentials: "omit",
+        redirect: "error",
+        signal: controller.signal,
+      });
+      clearTimeout(timeout);
+
+      const text = (await response.text()).slice(0, 64 * 1024);
+      let data = text;
+      try { data = text ? JSON.parse(text) : null; } catch {}
+
+      this.addLog(`Network request: ${method} ${url.origin}`, "network", response.ok ? "success" : "error");
+      sendResponse({
+        success: true,
+        ok: response.ok,
+        status: response.status,
+        headers: Object.fromEntries(response.headers.entries()),
+        data,
+      });
     } catch (error) {
-      this.addLog("Telegram API error", "telegram", "error");
-      sendResponse({ success: false, error: error.message });
+      this.addLog(`Network request failed: ${scriptId}`, "network", "error");
+      sendResponse({ success: false, error: error.name === "AbortError" ? "Request timed out" : error.message });
     }
   }
 }

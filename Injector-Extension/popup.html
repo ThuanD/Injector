@@ -7,7 +7,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
     <link
-      href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@600;700;800&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
+      href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap"
       rel="stylesheet"
     />
     <style>
@@ -20,19 +20,19 @@
       }
 
       :root {
-        --bg: #0c0e14;
-        --surface: #141720;
-        --card: #1c2133;
-        --card-hover: #212840;
-        --border: rgba(255, 255, 255, 0.07);
-        --accent: #3dd6f5;
-        --accent2: #7c6cf8;
-        --success: #2dd4a0;
-        --warn: #f5a623;
-        --danger: #ff5a71;
-        --text: #dce3f0;
-        --muted: #5a6480;
-        --radius: 10px;
+        --bg: #f7f8fb;
+        --surface: #eef1f6;
+        --card: #ffffff;
+        --card-hover: #f1f4f8;
+        --border: rgba(32, 38, 50, 0.14);
+        --accent: #2456c5;
+        --accent2: #163b8c;
+        --success: #1f8f68;
+        --warn: #9a6500;
+        --danger: #b52b47;
+        --text: #202632;
+        --muted: #687386;
+        --radius: 8px;
       }
 
       body {
@@ -44,20 +44,7 @@
         overflow: hidden;
         position: relative;
       }
-      body::before {
-        content: "";
-        position: fixed;
-        inset: 0;
-        background-image: url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.03'/%3E%3C/svg%3E");
-        pointer-events: none;
-        z-index: 0;
-        opacity: 0.4;
-      }
-      
-      /* WRAPPER to ensure content stays above noise */
       .app-wrap {
-        position: relative;
-        z-index: 1;
         display: flex;
         flex-direction: column;
       }
@@ -65,28 +52,11 @@
       /* HEADER */
       .header {
         padding: 14px 16px 12px;
-        background: rgba(20, 23, 32, 0.85);
-        backdrop-filter: blur(12px);
+        background: var(--bg);
         border-bottom: 1px solid var(--border);
         display: flex;
         align-items: center;
         justify-content: space-between;
-        position: relative;
-      }
-      .header::after {
-        content: "";
-        position: absolute;
-        bottom: 0;
-        left: 0;
-        right: 0;
-        height: 1px;
-        background: linear-gradient(
-          90deg,
-          var(--accent),
-          var(--accent2),
-          transparent
-        );
-        opacity: 0.5;
       }
       .logo {
         display: flex;
@@ -96,15 +66,19 @@
       .logo-icon {
         width: 28px;
         height: 28px;
-        background: linear-gradient(135deg, var(--accent), var(--accent2));
         border-radius: 7px;
         display: flex;
         align-items: center;
         justify-content: center;
-        font-size: 14px;
+        overflow: hidden;
+      }
+      .logo-icon img {
+        width: 100%;
+        height: 100%;
+        display: block;
       }
       .logo-text {
-        font-family: "Plus Jakarta Sans", sans-serif;
+        font-family: "Space Grotesk", sans-serif;
         font-weight: 700;
         font-size: 15px;
         color: var(--text);
@@ -133,7 +107,7 @@
       .icon-btn:hover {
         border-color: var(--border);
         color: var(--accent);
-        background: rgba(61, 214, 245, 0.05);
+        background: var(--surface);
       }
 
       /* SITE PILL */
@@ -153,17 +127,6 @@
         border-radius: 50%;
         background: var(--success);
         flex-shrink: 0;
-        box-shadow: 0 0 6px var(--success);
-        animation: pulse 2.5s infinite;
-      }
-      @keyframes pulse {
-        0%,
-        100% {
-          opacity: 1;
-        }
-        50% {
-          opacity: 0.4;
-        }
       }
       .site-url {
         font-family: "JetBrains Mono", monospace;
@@ -182,10 +145,10 @@
         font-size: 10px;
         font-weight: 600;
         padding: 2px 7px;
-        background: rgba(61, 214, 245, 0.12);
+        background: var(--surface);
         color: var(--accent);
-        border-radius: 10px;
-        border: 1px solid rgba(61, 214, 245, 0.2);
+        border-radius: 4px;
+        border: 1px solid var(--border);
         flex-shrink: 0;
       }
 
@@ -223,9 +186,9 @@
       }
       .tab-badge {
         font-size: 10px;
-        background: rgba(61, 214, 245, 0.15);
+        background: var(--surface);
         color: var(--accent);
-        border-radius: 5px;
+        border-radius: 3px;
         padding: 1px 6px;
         font-weight: 700;
         min-width: 16px;
@@ -314,9 +277,7 @@
         color: var(--muted);
       }
       .empty-state .empty-icon {
-        font-size: 32px;
-        margin-bottom: 10px;
-        opacity: 0.55;
+        display: none;
       }
       .empty-state p {
         font-size: 13px;
@@ -358,14 +319,14 @@
         background: rgba(61, 214, 245, 0.05);
       }
       .empty-cta.primary {
-        background: linear-gradient(135deg, var(--accent), var(--accent2));
-        border-color: transparent;
-        color: var(--bg);
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #ffffff;
       }
       .empty-cta.primary:hover {
         opacity: 0.9;
-        color: var(--bg);
-        background: linear-gradient(135deg, var(--accent), var(--accent2));
+        color: #ffffff;
+        background: var(--accent2);
       }
       .empty-state .empty-hint {
         font-size: 11px;
@@ -380,32 +341,11 @@
         border-radius: var(--radius);
         padding: 11px 13px;
         margin-bottom: 7px;
-        transition: all 0.25s cubic-bezier(0.25, 0.46, 0.45, 0.94);
-        animation: slideUp 0.25s ease both;
-        position: relative;
-        overflow: hidden;
-      }
-      .script-card::before {
-        content: '';
-        position: absolute;
-        top: 0; left: 0; right: 0;
-        height: 1px;
-        background: linear-gradient(90deg, transparent, var(--accent), transparent);
-        opacity: 0;
-        transition: opacity 0.25s;
-      }
-      @keyframes slideUp {
-        from { opacity: 0; transform: translateY(8px); }
-        to { opacity: 1; transform: none; }
+        transition: background 0.18s, border-color 0.18s;
       }
       .script-card:hover {
-        border-color: rgba(61, 214, 245, 0.25);
+        border-color: var(--accent);
         background: var(--card-hover);
-        transform: translateY(-2px);
-        box-shadow: 0 8px 24px rgba(0, 0, 0, 0.3), 0 0 15px rgba(61, 214, 245, 0.05);
-      }
-      .script-card:hover::before {
-        opacity: 0.6;
       }
       .script-card.disabled {
         opacity: 0.5;
@@ -822,8 +762,7 @@
         border-top: 1px solid var(--border);
         display: flex;
         gap: 6px;
-        background: rgba(20, 23, 32, 0.85);
-        backdrop-filter: blur(12px);
+        background: var(--surface);
         margin-top: auto;
       }
       .bottom-btn {
@@ -849,14 +788,14 @@
         background: rgba(61, 214, 245, 0.05);
       }
       .bottom-btn.primary {
-        background: linear-gradient(135deg, var(--accent), var(--accent2));
-        border-color: transparent;
-        color: var(--bg);
+        background: var(--accent);
+        border-color: var(--accent);
+        color: #ffffff;
       }
       .bottom-btn.primary:hover {
         opacity: 0.9;
-        color: var(--bg);
-        background: linear-gradient(135deg, var(--accent), var(--accent2));
+        color: #ffffff;
+        background: var(--accent2);
       }
 
       /* TOAST */
@@ -899,16 +838,12 @@
     <div class="app-wrap">
       <div class="header">
       <div class="logo">
-        <div class="logo-icon">⚡</div>
+        <div class="logo-icon"><img src="icons/icon48.png" alt="" width="28" height="28"></div>
         <div class="logo-text">In<span>jector</span></div>
       </div>
       <div class="header-actions">
-        <button class="icon-btn" id="refreshBtn" title="Reload scripts">
-          ↻
-        </button>
-        <button class="icon-btn" id="settingsBtn" title="Manage all scripts">
-          ⚙
-        </button>
+        <button class="icon-btn" id="refreshBtn" title="Reload scripts" aria-label="Reload scripts">↻</button>
+        <button class="icon-btn" id="settingsBtn" title="Manage all scripts" aria-label="Manage all scripts">⚙</button>
       </div>
     </div>
 
@@ -920,11 +855,11 @@
 
     <div class="tabs">
       <button class="tab active" data-tab="scripts">
-        <span>⚡</span> Scripts
+        Scripts
         <span class="tab-badge" id="tabCount">0</span>
       </button>
-      <button class="tab" data-tab="hide"><span>🚫</span> Hide</button>
-      <button class="tab" data-tab="autoscroll"><span>🔄</span> Scroll</button>
+      <button class="tab" data-tab="hide" title="Hide Elements">Hide Elements</button>
+      <button class="tab" data-tab="autoscroll" title="Auto-Scroll">Auto-Scroll</button>
     </div>
 
     <!-- Scripts Panel -->
@@ -943,8 +878,7 @@
       </div>
       <div class="scripts-list" id="scriptsList">
         <div class="empty-state">
-          <div class="empty-icon">🔍</div>
-          <p>Scanning for scripts...</p>
+          <p>Loading scripts...</p>
         </div>
       </div>
     </div>
@@ -955,7 +889,7 @@
         <div class="section-label">Hide Elements</div>
 
         <div class="hide-enabled-row">
-          <div class="hide-enabled-label">🚫 Enable on this site</div>
+          <div class="hide-enabled-label">Enable on this site</div>
           <label class="toggle-wrap">
             <input type="checkbox" class="toggle" id="hideToggle" />
           </label>
@@ -966,13 +900,13 @@
           <span class="hide-quick-help" title="Click a chip to append it to the selector list below. Tag-name selectors work as plain words.">?</span>
         </div>
         <div class="hide-quick-row">
-          <button type="button" class="hide-chip" data-add="iframe">🖼 iframe</button>
-          <button type="button" class="hide-chip" data-add="video">🎬 video</button>
-          <button type="button" class="hide-chip" data-add="a">🔗 a</button>
-          <button type="button" class="hide-chip" data-add="img">🖼 img</button>
-          <button type="button" class="hide-chip preset" data-preset="ads">🧹 Ads</button>
-          <button type="button" class="hide-chip preset" data-preset="cookies">🍪 Cookies</button>
-          <button type="button" class="hide-chip preset" data-preset="newsletters">📧 Newsletter</button>
+          <button type="button" class="hide-chip" data-add="iframe">iframe</button>
+          <button type="button" class="hide-chip" data-add="video">video</button>
+          <button type="button" class="hide-chip" data-add="a">a</button>
+          <button type="button" class="hide-chip" data-add="img">img</button>
+          <button type="button" class="hide-chip preset" data-preset="ads">Ads</button>
+          <button type="button" class="hide-chip preset" data-preset="cookies">Cookies</button>
+          <button type="button" class="hide-chip preset" data-preset="newsletters">Newsletter</button>
         </div>
 
         <div class="hint-text" style="font-size: 11px; color: var(--muted); margin-bottom: 7px">
@@ -995,7 +929,7 @@
         <div class="section-label">Auto-Scroll</div>
 
         <div class="hide-enabled-row">
-          <div class="hide-enabled-label">♾ Enable on this site</div>
+          <div class="hide-enabled-label">Enable on this site</div>
           <label class="toggle-wrap">
             <input type="checkbox" class="toggle" id="autoScrollToggle" />
           </label>
@@ -1038,10 +972,10 @@
 
     <div class="bottom-bar">
       <button class="bottom-btn" id="saveHideBtn" style="display: none">
-        💾 Save
+        Save changes
       </button>
       <button class="bottom-btn" id="addBtn" title="Add new script">
-        ＋ Add script
+        Add script
       </button>
     </div>
 

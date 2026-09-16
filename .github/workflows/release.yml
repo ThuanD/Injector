@@ -63,12 +63,12 @@ jobs:
           - Auto-generated release from tag v${{ steps.get_version.outputs.VERSION }}
           
           ⚡ **Features:**
-          - Auto-inject JavaScript on any website
-          - 20+ ready-to-use templates
+          - Auto-inject JavaScript on matching websites
+          - 6 maintained script templates
           - AI-assisted script generation
-          - Hide elements without coding
-          - Telegram notifications
-          - Export/Import settings
+          - Built-in Hide Elements and Auto-Scroll tools
+          - Approved API requests and webhooks for isolated scripts
+          - Script backup and import via JSON
           
           🔗 **Project:** https://github.com/ThuanD/Injector
         draft: false
