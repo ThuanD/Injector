@@ -2,7 +2,7 @@
 
 > Make any website behave. A free, open-source Chrome extension that runs scripts on the pages you choose: hide clutter, auto-scroll, or anything you can describe.
 
-![Version](https://img.shields.io/badge/version-2.2.0-ff6b1a?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.3.0-ff6b1a?style=flat-square)
 ![License](https://img.shields.io/badge/license-GPL--3.0-ff6b1a?style=flat-square)
 ![Manifest](https://img.shields.io/badge/manifest-v3-ff6b1a?style=flat-square)
 ![Price](https://img.shields.io/badge/price-free-ff6b1a?style=flat-square)
@@ -18,7 +18,7 @@
 ## Features
 
 - **Your scripts**: run JavaScript automatically on the addresses you choose
-- **8 templates**: hide ads, cookie banners or anything you point at, auto-scroll, block new windows, download images, ambient light for YouTube, save Douyin videos, back up and restore local storage, send a Telegram message
+- **9 templates**: hide ads, cookie banners or anything you point at, auto-scroll, block new windows, ring when a price or text changes, download images, ambient light for YouTube, save Douyin videos, back up and restore local storage, send a Telegram message
 - **Ask AI**: say what you want, point at the part of the page you mean, and copy a complete prompt for ChatGPT, Claude or Gemini. Injector sends nothing itself
 - **Plain CSS works too**: paste CSS in the editor and Injector turns it into a script. Short starters cover a new look, dark colours, a button or a message
 - **Single-page apps**: scripts run again when the address changes without a page load

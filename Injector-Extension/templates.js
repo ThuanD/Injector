@@ -848,6 +848,508 @@ const SCRIPT_TEMPLATES = {
   // 🖱 AUTOMATION
   // ══════════════════════════════════════════
 
+  tellMeWhenItChanges: {
+    name: "Tell Me When It Changes",
+    description:
+      "Point at a price, “Sold out” or a result. The page loads again every few minutes and rings when that text changes. Keep the tab open.",
+    category: "Alerts",
+    version: 1,
+    verified: true,
+    code: `(function tellMeWhenItChanges() {
+  'use strict';
+
+  // What the window suggests. You choose on the page.
+  const START = {
+    every: 5,       // minutes between two looks: 1, 5, 15, 30 or 60
+    ring: 60,       // seconds the sound goes on, until you answer
+  };
+
+  // Run in the popup opens the window. By itself the script only carries on
+  // with a watch you started: the page is loaded again and again, and each
+  // time the script has to start again too.
+  const manual = typeof injectorRun !== 'undefined' && injectorRun.manual;
+  if (window.__injectorWatch) {
+    if (manual) window.__injectorWatch();
+    return;
+  }
+
+  // ── The watch. It belongs to this tab and ends when you close it ──
+  const STORE = 'injector-watch';
+  let watch = null;
+  try { watch = JSON.parse(sessionStorage.getItem(STORE)); } catch (e) {}
+  const save = () => {
+    try {
+      if (watch) sessionStorage.setItem(STORE, JSON.stringify(watch));
+      else sessionStorage.removeItem(STORE);
+    } catch (e) {}
+  };
+  const here = () => location.href.split('#')[0];
+
+  const clean = (text) => String(text || '').replace(/\\s+/g, ' ').trim();
+  const textOf = (el) => clean(el.innerText || el.value || el.getAttribute('aria-label') || el.getAttribute('alt'));
+  const short = (text, max = 90) => (text.length > max ? text.slice(0, max) + '…' : text);
+
+  /** The first number in a text: "1.299.000 ₫", "$1,299.50" and "1 299,50 €" all work. */
+  const numberIn = (text) => {
+    const found = /\\d(?:[\\d.,'\\u00a0\\u202f ]*\\d)?/.exec(String(text));
+    if (!found) return null;
+    let digits = found[0].replace(/['\\s\\u00a0\\u202f]/g, '');
+    const last = Math.max(digits.lastIndexOf('.'), digits.lastIndexOf(','));
+    if (last >= 0) {
+      const mark = digits[last];
+      const other = mark === '.' ? ',' : '.';
+      const decimals = digits.length - last - 1;
+      // One mark with three digits after it groups thousands, unless the other mark does.
+      const isDecimal = digits.split(mark).length === 2 && (decimals !== 3 || digits.includes(other));
+      digits = isDecimal
+        ? digits.slice(0, last).replace(/[.,]/g, '') + '.' + digits.slice(last + 1)
+        : digits.replace(/[.,]/g, '');
+    }
+    return Number(digits);
+  };
+
+  /** Is this what you are waiting for? */
+  const isIt = (rule, value, text, before) => {
+    if (rule === 'words') return Boolean(clean(value)) && text.toLowerCase().includes(clean(value).toLowerCase());
+    if (rule === 'below') {
+      const now = numberIn(text);
+      const limit = numberIn(value);
+      return now !== null && limit !== null && now < limit;
+    }
+    return text !== before;
+  };
+
+  // ── A selector that finds the same thing next time ──
+  const single = (selector) => {
+    try { return document.querySelectorAll(selector).length === 1; } catch (e) { return false; }
+  };
+  // Names such as "css-1x2y3z" or "id_48213" change between visits, and names
+  // such as "sold-out" change with the very thing you are waiting for.
+  const lasting = (name) =>
+    name.length < 40 && !/stock|sold|avail|sale|discount|active|open|clos|disabl|enabl|loading|hidden|visible|hover|focus|selected|current|new|up$|down$|red$|green$/i.test(name) && !/\\d{3,}/.test(name) && !/^(css|sc|jsx|emotion)-/.test(name) &&
+    !/^[a-z]{0,3}[A-Z0-9][A-Za-z0-9_-]{4,}$/.test(name);
+  const namesOf = (el) => {
+    const tag = el.tagName.toLowerCase();
+    const names = el.id && lasting(el.id) ? ['#' + CSS.escape(el.id)] : [];
+    ['data-testid', 'itemprop', 'name', 'role'].forEach((key) => {
+      const value = el.getAttribute(key);
+      if (value && value.length < 60 && !/["\\\\\\n]/.test(value)) names.push(tag + '[' + key + '="' + value + '"]');
+    });
+    const classes = [...el.classList].filter(lasting).map((name) => '.' + CSS.escape(name));
+    names.push(...classes);
+    if (classes.length > 1) names.push(classes.join(''));
+    if (tag.includes('-') || ['main', 'aside', 'nav', 'header', 'footer'].includes(tag)) names.push(tag);
+    return names;
+  };
+  const selectorFor = (el) => {
+    const own = namesOf(el);
+    const direct = own.find(single);
+    if (direct) return direct;
+    let path = '';
+    for (let node = el; node && node !== document.documentElement; node = node.parentElement) {
+      if (node !== el) {
+        const anchor = namesOf(node).find(single);
+        if (anchor) return own.map((name) => anchor + ' ' + name).find(single) || anchor + ' > ' + path;
+      }
+      const tag = node.tagName.toLowerCase();
+      const twins = [...(node.parentElement ? node.parentElement.children : [])].filter((n) => n.tagName === node.tagName);
+      const step = twins.length > 1 ? tag + ':nth-of-type(' + (twins.indexOf(node) + 1) + ')' : tag;
+      path = path ? step + ' > ' + path : step;
+    }
+    return path;
+  };
+
+  // ── Windows, in a shadow root so the site's CSS cannot touch them ──
+  const host = document.createElement('div');
+  host.id = 'injector-watch';
+  host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483646;pointer-events:none';
+  const root = host.attachShadow({ mode: 'open' });
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(\`
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    .panel, .bar, .alert { position: fixed; pointer-events: auto; color: #0d0d0d; color-scheme: light; font: 14px/1.45 system-ui, sans-serif; }
+    .panel { left: 16px; bottom: 16px; width: min(360px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow-y: auto; padding: 18px; background: #e4e4e1; border: 1.5px solid #0d0d0d; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    h2 { margin: 0; font-size: 17px; }
+    p { margin: 6px 0 0; color: #4a4a47; }
+    label { display: block; margin: 14px 0 5px; font-weight: 600; }
+    .tick { display: flex; align-items: center; gap: 9px; cursor: pointer; }
+    .tick input { width: 18px; height: 18px; margin: 0; accent-color: #0d0d0d; }
+    select, .text { display: block; width: 100%; height: 38px; padding: 0 9px; border: 1px solid #8a8a85; border-radius: 0; background: #f1f1ee; color: #0d0d0d; font: inherit; }
+    .text { margin-top: 6px; }
+    .quote { margin-top: 12px; padding: 9px 11px; background: #d4d4cf; color: #0d0d0d; font-weight: 600; overflow-wrap: anywhere; }
+    button { min-height: 38px; padding: 6px 14px; border: 0; border-radius: 0; background: #d4d4cf; color: #0d0d0d; font: 600 14px system-ui, sans-serif; cursor: pointer; }
+    button:hover { background: #c5c5c0; }
+    button:disabled { color: #6c6c68; cursor: not-allowed; }
+    .wide { width: 100%; margin-top: 14px; }
+    .ink, .ink:hover { background: #0d0d0d; color: #fff; }
+    .main, .main:hover { background: #ff6b1a; }
+    .main:disabled { background: #d4d4cf; }
+    .x { min-height: 30px; padding: 0 8px; background: none; font-size: 20px; }
+    .bad { color: #a3190f; font-weight: 600; }
+    .bar { left: 16px; bottom: 16px; display: flex; align-items: center; flex-wrap: wrap; gap: 6px; max-width: calc(100vw - 32px); padding: 6px 6px 6px 14px; background: #0d0d0d; color: #fff; }
+    .bar span { margin-right: 8px; font-variant-numeric: tabular-nums; }
+    .bar button { min-height: 32px; background: #3a3a38; color: #fff; }
+    .mark { position: fixed; background: rgba(255, 107, 26, .28); box-shadow: 0 0 0 3px #ff6b1a; }
+    .shade { position: fixed; inset: 0; background: rgba(13, 13, 13, .55); pointer-events: auto; }
+    .alert { left: 50%; top: 50%; transform: translate(-50%, -50%); width: min(520px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow-y: auto; padding: 26px; background: #ff6b1a; }
+    .alert h2 { font-size: 30px; line-height: 1.1; }
+    .alert p { margin-top: 14px; color: #0d0d0d; overflow-wrap: anywhere; }
+    .alert .was { text-decoration: line-through; }
+    .alert .now { font-size: 20px; font-weight: 600; }
+    .alert .row { justify-content: flex-start; flex-wrap: wrap; margin-top: 22px; }
+    :focus-visible { outline: 2px solid #0d0d0d; outline-offset: 2px; }
+    .bar :focus-visible { outline-color: #fff; }
+  \`);
+  root.adoptedStyleSheets = [sheet];
+  const make = (tag, props, ...children) => {
+    const el = Object.assign(document.createElement(tag), props);
+    el.append(...children);
+    return el;
+  };
+  const button = (label, onclick, className = '') => make('button', { type: 'button', className, onclick }, label);
+  const show = (...parts) => {
+    root.replaceChildren(...parts);
+    if (!host.isConnected) document.documentElement.append(host);
+  };
+  const hideAll = () => host.remove();
+
+  // ── Telling you ──
+  let sound = null;
+  let ringing = 0;
+  const beep = () => {
+    try {
+      sound = sound || new AudioContext();
+      sound.resume();
+      [880, 1175, 1568].forEach((pitch, i) => {
+        const at = sound.currentTime + i * 0.16;
+        const tone = sound.createOscillator();
+        const volume = sound.createGain();
+        tone.frequency.value = pitch;
+        volume.gain.setValueAtTime(0.0001, at);
+        volume.gain.exponentialRampToValueAtTime(0.35, at + 0.02);
+        volume.gain.exponentialRampToValueAtTime(0.0001, at + 0.3);
+        tone.connect(volume).connect(sound.destination);
+        tone.start(at);
+        tone.stop(at + 0.32);
+      });
+    } catch (e) {}
+  };
+  let title = '';
+  const ring = () => {
+    if (ringing) return;
+    title = document.title;
+    const until = Date.now() + START.ring * 1000;
+    const call = () => {
+      if (Date.now() < until) beep();
+      // The tab keeps saying it after the sound has stopped.
+      document.title = document.title.startsWith('●') ? title : '● ' + watch.alert.title;
+    };
+    call();
+    ringing = setInterval(call, 2000);
+  };
+  const quiet = () => {
+    if (!ringing) return;
+    clearInterval(ringing);
+    ringing = 0;
+    document.title = title;
+  };
+
+  const tell = (alert) => {
+    watch.alert = alert;
+    save();
+    showAlert();
+    if (watch.notify && 'Notification' in window && Notification.permission === 'granted') {
+      try {
+        const note = new Notification(alert.title, { body: short(alert.now || watch.label, 140), tag: 'injector-watch' });
+        note.onclick = () => { window.focus(); note.close(); };
+      } catch (e) {}
+    }
+  };
+  const stopWatching = () => {
+    quiet();
+    watch = null;
+    save();
+    hideAll();
+  };
+  const showAlert = () => {
+    const { alert } = watch;
+    const keep = button(alert.lost ? 'Keep trying' : 'Keep watching', () => {
+      quiet();
+      if (!alert.lost) watch.text = alert.now;
+      watch.missed = 0;
+      delete watch.alert;
+      plan();
+      if (alert.lost && here() !== watch.url) location.href = watch.url;
+      else drawBar();
+    });
+    const stop = button('Stop', stopWatching, 'ink');
+    const box = make('div', { className: 'alert' },
+      make('h2', {}, alert.title),
+      ...(alert.lost
+        ? [make('p', {}, alert.now)]
+        : [make('p', { className: 'was' }, short(alert.was, 200)), make('p', { className: 'now' }, short(alert.now, 300))]),
+      make('p', {}, new Date(alert.at).toLocaleString()),
+      make('div', { className: 'row' }, stop, keep));
+    box.setAttribute('role', 'alertdialog');
+    box.setAttribute('aria-label', alert.title);
+    show(make('div', { className: 'shade' }), box);
+    ring();
+  };
+
+  // ── Watching ──
+  const plan = () => {
+    delete watch.gone;
+    watch.next = Date.now() + watch.every * 60000;
+    save();
+  };
+  const reload = () => {
+    plan();
+    watch.sent = Date.now(); // so a redirect is not mistaken for you leaving
+    save();
+    if (here() === watch.url) location.reload();
+    else location.href = watch.url;
+  };
+  const barText = make('span', {});
+  let barFor = '';
+  const drawBar = () => {
+    const away = here() !== watch.url;
+    const wanted = away ? 'away' : 'on';
+    if (barFor !== wanted || !barText.isConnected) {
+      barFor = wanted;
+      const bar = make('div', { className: 'bar' }, barText,
+        away ? button('Go back', reload) : button('Check now', reload), button('Stop', stopWatching));
+      show(bar);
+    }
+    const left = Math.max(0, Math.round((watch.next - Date.now()) / 1000));
+    barText.textContent = away
+      ? 'Paused while you are on another page.'
+      : 'Watching “' + short(watch.text || watch.label, 40) + '”. Next look in ' + Math.floor(left / 60) + ':' + String(left % 60).padStart(2, '0');
+  };
+
+  // Do not pull the page away from under someone who is using it.
+  let used = 0;
+  ['pointerdown', 'keydown', 'wheel'].forEach((type) =>
+    window.addEventListener(type, () => { used = Date.now(); }, { capture: true, passive: true }));
+
+  const loaded = Date.now();
+  let seen = { text: null, since: 0 };
+  const look = () => {
+    if (!watch || watch.alert || !panel.hidden || picking) return;
+    const now = Date.now();
+    const arrived = watch.sent && now - watch.sent < 120000;
+    if (here() !== watch.url) {
+      // We asked for the page and got another one, such as a sign-in page.
+      if (arrived && now - loaded > 5000) {
+        delete watch.sent;
+        return tell({ lost: true, title: 'The page moved', now: 'The site sent this tab to ' + location.host + location.pathname + '. You may have to sign in again.', at: now });
+      }
+      return drawBar();
+    }
+    drawBar();
+    let el = null;
+    try { el = document.querySelector(watch.selector); } catch (e) {}
+    const text = el ? textOf(el) : '';
+    if (text !== seen.text) seen = { text, since: now };
+    // Pages fill in bit by bit, so only believe what has stayed for a while.
+    const settled = document.readyState === 'complete' && now - seen.since >= (text ? 4000 : 20000);
+    if (settled) {
+      delete watch.sent;
+      if (!text) {
+        if (!watch.gone) {
+          watch.gone = true;
+          watch.missed = (watch.missed || 0) + 1;
+          save();
+        }
+        if (watch.missed >= 2) {
+          return tell({ lost: true, title: 'It is no longer there', now: '“' + short(watch.text, 120) + '” has gone from the page, or the page looks different now.', at: now });
+        }
+      } else {
+        watch.missed = 0;
+        if (text !== watch.text && isIt(watch.rule, watch.value, text, watch.text)) {
+          const head = { words: 'It says what you wanted', below: 'The number went down' }[watch.rule] || 'It changed';
+          return tell({ title: head, was: watch.text, now: text, at: now });
+        }
+        watch.text = text;
+      }
+    }
+    if (now >= watch.next && now - used > 30000) {
+      reload();
+    }
+  };
+
+  // ── Choosing ──
+  const RULES = [['any', 'the text changes'], ['words', 'it says these words'], ['below', 'the number goes below']];
+  const EVERY = [[1, 'minute'], [5, '5 minutes'], [15, '15 minutes'], [30, '30 minutes'], [60, 'hour']];
+  const select = (id, options, value) => {
+    const el = make('select', { id }, ...options.map(([v, label]) => make('option', { value: String(v) }, label)));
+    el.value = String(value);
+    return el;
+  };
+  let chosen = null;
+  const quote = make('div', { className: 'quote', hidden: true });
+  const pickButton = button('Point at the text to watch', () => pick(), 'ink wide');
+  const rule = select('rule', RULES, 'any');
+  const value = make('input', { className: 'text', type: 'text', hidden: true, autocomplete: 'off' });
+  const every = select('every', EVERY, START.every);
+  const notify = make('input', { type: 'checkbox' });
+  const hint = make('p', {});
+  hint.setAttribute('role', 'status');
+  const startButton = button('Start watching', () => begin(), 'main wide');
+  const options = make('div', { hidden: true },
+    make('label', { htmlFor: 'rule' }, 'Tell me when'), rule, value,
+    make('label', { htmlFor: 'every' }, 'Load the page again every'), every,
+    make('label', { className: 'tick' }, notify, 'Show a Chrome notification too'),
+    hint, startButton);
+  const x = button('×', () => closePanel(), 'x');
+  x.setAttribute('aria-label', 'Close');
+  const panel = make('div', { className: 'panel', hidden: true },
+    make('div', { className: 'row' }, make('h2', {}, 'Tell me when it changes'), x),
+    make('p', {}, 'Watches one piece of text, such as a price, and rings when it changes. Keep this tab open.'),
+    make('p', { className: 'bad', id: 'auto' }, 'Switch on “Run automatically” for this script first. Without it, watching ends when the page loads again.'),
+    quote, pickButton, options);
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-label', 'Tell me when it changes');
+  panel.querySelector('#auto').hidden = !manual;
+  panel.addEventListener('keydown', (event) => {
+    event.stopPropagation(); // sites have shortcuts of their own
+    if (event.key === 'Escape') closePanel();
+  });
+
+  const refresh = () => {
+    options.hidden = quote.hidden = !chosen;
+    pickButton.textContent = chosen ? 'Point at something else' : 'Point at the text to watch';
+    pickButton.className = chosen ? 'wide' : 'ink wide';
+    if (!chosen) return;
+    quote.textContent = short(chosen.text, 160);
+    value.hidden = rule.value === 'any';
+    value.placeholder = rule.value === 'below' ? 'For example 500' : 'For example In stock';
+    value.setAttribute('aria-label', rule.value === 'below' ? 'The number' : 'The words');
+    let problem = '';
+    let info = 'You will hear a sound. Turn your volume up.';
+    if (rule.value === 'below') {
+      const now = numberIn(chosen.text);
+      const limit = numberIn(value.value);
+      if (now === null) problem = 'There is no number in this text.';
+      else if (limit === null) info = 'The number is now ' + now.toLocaleString() + '. If that is wrong, point at the number alone.';
+      else if (now < limit) problem = 'It is ' + now.toLocaleString() + ' now, which is already below ' + limit.toLocaleString() + '.';
+      else info = 'Now ' + now.toLocaleString() + ', rings below ' + limit.toLocaleString() + '.';
+    } else if (rule.value === 'words' && isIt('words', value.value, chosen.text)) problem = 'It already says that.';
+    hint.textContent = problem || info;
+    hint.className = problem ? 'bad' : '';
+    const filled = rule.value === 'any' || (rule.value === 'words' ? clean(value.value) : numberIn(value.value) !== null);
+    startButton.disabled = Boolean(problem) || !filled;
+  };
+  rule.onchange = value.oninput = refresh;
+  notify.onchange = async () => {
+    if (!notify.checked) return;
+    const answer = 'Notification' in window ? await Notification.requestPermission().catch(() => 'denied') : 'denied';
+    if (answer === 'granted') return;
+    notify.checked = false;
+    hint.textContent = 'Chrome does not allow notifications from this site. The sound still works.';
+  };
+  const openPanel = () => {
+    if (picking) return;
+    if (watch && watch.alert) return showAlert();
+    show(panel);
+    barFor = '';
+    panel.hidden = false;
+    refresh();
+  };
+  const closePanel = () => {
+    panel.hidden = true;
+    if (watch) drawBar();
+    else hideAll();
+  };
+  const begin = () => {
+    watch = {
+      url: here(), selector: chosen.selector, label: chosen.text, text: chosen.text,
+      rule: rule.value, value: value.value, every: Number(every.value), notify: notify.checked,
+    };
+    beep(); // so you know how it sounds; this click also lets it ring later
+    plan();
+    seen = { text: null, since: 0 };
+    closePanel();
+  };
+
+  // ── Pointing ──
+  let picking = false;
+  let current = null;
+  const mark = make('div', { className: 'mark', hidden: true });
+  const say = make('span', {});
+  const pickBar = make('div', { className: 'bar' }, say, button('Cancel', () => stopPicking()));
+  const point = (el) => {
+    current = el;
+    mark.hidden = !el;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    Object.assign(mark.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+  };
+  const mine = (event) => event.composedPath().includes(host);
+  const under = (event) => {
+    const el = document.elementFromPoint(event.clientX, event.clientY);
+    return !el || el === host || el === document.body || el === document.documentElement ? null : el;
+  };
+  const take = (el) => {
+    const text = textOf(el);
+    if (!text) {
+      say.textContent = 'There is no text there. Point at words or a number.';
+      return;
+    }
+    if (text.length > 2000) {
+      say.textContent = 'That is a large part of the page. Point at something smaller.';
+      return;
+    }
+    chosen = { selector: selectorFor(el), text };
+    stopPicking();
+  };
+  const halt = (event) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  const block = (event) => { if (!mine(event)) halt(event); };
+  const listeners = {
+    pointermove: (event) => point(mine(event) ? null : under(event)),
+    click: (event) => {
+      if (mine(event)) return;
+      halt(event);
+      const el = under(event);
+      if (el) take(current && current.contains(el) ? current : el);
+    },
+    keydown: (event) => {
+      const next = { ArrowUp: current && current.parentElement, ArrowDown: current && current.firstElementChild }[event.key];
+      if (event.key === 'Escape') stopPicking();
+      else if (event.key === 'Enter' && current && !mine(event)) take(current);
+      else if (next && next !== document.body) point(next);
+      else return;
+      halt(event);
+    },
+    scroll: () => point(null),
+    pointerdown: block, mousedown: block, pointerup: block, mouseup: block, touchend: block,
+  };
+  const early = { capture: true, passive: false };
+  const pick = () => {
+    picking = true;
+    say.textContent = 'Click the text to watch. Arrow up selects more.';
+    show(mark, pickBar);
+    Object.keys(listeners).forEach((name) => window.addEventListener(name, listeners[name], early));
+  };
+  const stopPicking = () => {
+    Object.keys(listeners).forEach((name) => window.removeEventListener(name, listeners[name], early));
+    point(null);
+    picking = false;
+    openPanel();
+  };
+
+  window.__injectorWatch = openPanel;
+  if (watch && watch.alert) showAlert();
+  else if (manual) openPanel();
+  setInterval(look, 1000);
+  look();
+})();`,
+  },
+
   downloadAllImages: {
     name: "Download All Images",
     description:

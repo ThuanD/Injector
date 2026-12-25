@@ -90,7 +90,9 @@ const InjectorPrompt = (() => {
       "Some sites block innerHTML. Create elements with document.createElement and textContent.",
       "If you add something visible, such as a button or a panel, put it in a shadow root with its own sheet in root.adoptedStyleSheets, so the site’s CSS cannot break it. Keep it small, readable and out of the way.",
       "To remember something between visits, use localStorage with a key that starts with the script’s ID.",
-      "If the request cannot be done from inside the page, say so instead of guessing.",
+      "injectorRun.manual is true when I pressed Run in the extension, and false when the script started by itself. Use it if pressing Run should do something, such as open a panel again. Check it before the line that stops a second run.",
+      "A script cannot: work inside an embedded frame from another website, run before the page’s own code, run while no tab is open, read HttpOnly cookies, or save a file whose server refuses scripts. Sound only plays after I have clicked on the page. If the request needs one of these, say so and offer the closest thing that works.",
+      "Do not use GM_ functions or chrome.* APIs; they do not exist here.",
     ];
     if (api) {
       rules.push(

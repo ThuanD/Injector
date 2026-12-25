@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Injector - Run your scripts on any website",
   "short_name": "Injector",
-  "version": "2.2.0",
+  "version": "2.3.0",
   "description": "User script manager. Hide parts of websites, auto-scroll, block pop-ups, and run your own JavaScript on the pages you choose.",
   "icons": {
     "16": "icons/icon16.png",

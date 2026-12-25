@@ -65,9 +65,9 @@ jobs:
           
           ⚡ **Features:**
           - Auto-inject JavaScript on matching websites
-          - 8 maintained script templates
+          - 9 maintained script templates
           - AI-assisted script generation
-          - Hide Elements and Auto-Scroll, now as templates
+          - Tell Me When It Changes: rings when a price or text on a page changes
           - Approved API requests and webhooks for isolated scripts
           - Script backup and import via JSON
           
