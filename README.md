@@ -1,32 +1,35 @@
-# ⚡ Injector
+# <img src="Injector-Extension/icons/icon128.png" width="36" alt=""> Injector
 
-> Automatically run JavaScript on any website — free, open-source, no Chrome Web Store required.
+> Make any website behave. A free, open-source Chrome extension that hides clutter, auto-scrolls and runs your own scripts on the pages you choose.
 
-![Version](https://img.shields.io/badge/version-2.1.1-3dd6f5?style=flat-square)
-![License](https://img.shields.io/badge/license-MIT-7c6cf8?style=flat-square)
-![Manifest](https://img.shields.io/badge/manifest-v3-2dd4a0?style=flat-square)
-![Price](https://img.shields.io/badge/price-free-f5a623?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.2.0-ff6b1a?style=flat-square)
+![License](https://img.shields.io/badge/license-GPL--3.0-ff6b1a?style=flat-square)
+![Manifest](https://img.shields.io/badge/manifest-v3-ff6b1a?style=flat-square)
+![Price](https://img.shields.io/badge/price-free-ff6b1a?style=flat-square)
 
 ---
 
 ## Introduction
 
-**Injector** is a Chrome extension that automatically runs JavaScript whenever you open a matching website. Use it to hide elements, automate page tasks, monitor content, or send data to approved API endpoints and webhooks.
+**Injector** is a free, open-source Chrome extension and user script manager. It changes the websites you visit. Switch on the built-in tools, start from a template, or write your own JavaScript.
 
-🌐 **Visit our landing page:** [injector.thuandv.top](https://injector.thuandv.top)
-
-No programming knowledge required. The extension includes 6 maintained templates across 5 categories and integrated prompts to help you get custom scripts written by ChatGPT.
+🌐 **Try it on the landing page:** [injector.thuandv.top](https://injector.thuandv.top)
 
 ## Features
 
-- **Auto-inject Scripts** — Scripts automatically run when pages load, supporting URL patterns with wildcard `*`
-- **6 Maintained Templates** — Ready to use without coding: block new windows, download images, save Douyin videos, back up local storage, and demonstrate an approved API request
-- **AI-assisted** — Built-in prompt templates to get ChatGPT/Gemini to write scripts according to your requirements
-- **Hide Elements** — Hide elements by CSS selector directly from popup, no coding required
-- **Approved API Requests** — Isolated scripts can send requests to per-script approved endpoints with a URL, method, headers, and body. Use this for webhooks, Telegram, or your own API.
-- **SPA Support** — Automatically detects URL changes in React/Vue/Next.js and re-runs scripts at the right time
-- **Export/Import** — Backup all scripts to JSON, easily transfer to another machine
-- **CSP Bypass** — Uses nonce stealing technique to run scripts on pages with strict Content Security Policy
+- **Hide**: remove ads, cookie banners, newsletter pop-ups or anything you can select with CSS, per site
+- **Auto-scroll**: smooth, step or loop, with controls on the page. Press Esc to pause
+- **Your scripts**: run JavaScript automatically on the addresses you choose
+- **6 templates**: block new windows, download images, save Douyin videos, back up and restore local storage, send a Telegram message
+- **Ask AI**: say what you want, point at the part of the page you mean, and copy a complete prompt for ChatGPT, Claude or Gemini. Injector sends nothing itself
+- **Point to hide**: click anything on a page to hide it there for good
+- **Single-page apps**: scripts run again when the address changes without a page load
+- **API requests**: isolated scripts can call the endpoints you approve through `Injector.request()`
+- **Export and import**: keep all your scripts in one JSON file
+
+### Allow User Scripts
+
+Two things need Chrome's “Allow User Scripts” switch: scripts that call an API, and scripts on sites whose security policy blocks added code. Turn it on from **Settings** in the script manager. Everything else works without it.
 
 ## Installation
 
@@ -42,7 +45,7 @@ curl -L https://github.com/ThuanD/Injector/releases/latest/download/Injector-Ext
 
 ### Step 2 — Extract
 
-Extract the ZIP file. You will have the `Injector-main/` directory.
+Extract the ZIP file. You will have the `Injector-Extension` folder. Keep it somewhere it can stay.
 
 ### Step 3 — Enable Developer Mode
 
@@ -50,33 +53,38 @@ Open Chrome, go to `chrome://extensions`, turn on the **Developer mode** toggle 
 
 ### Step 4 — Load extension
 
-Click **Load unpacked** → navigate to the `Injector-main` directory → select the subdirectory **`Injector-Extension`**.
+Click **Load unpacked** and select the **`Injector-Extension`** folder.
 
-The ⚡ icon will appear on your toolbar — installation complete.
+The Injector icon will appear on your toolbar — installation complete.
 
 ## Usage Guide
 
-### Using ready-made templates
+### Without a script
 
-1. Click the Injector icon on the toolbar, then select **Manage all scripts**
-2. Open **Templates** and select the appropriate template
-3. Select **Use Template**, then fill in **URL Pattern** (for example, `*.youtube.com`)
-4. Select **Add Script**, then reload the matching page
+Open a website, click the Injector icon, and use the **Hide** or **Scroll** tab.
 
-### Writing scripts with AI
+### From a template
 
-1. Go to the **Guide** page in the Options screen
-2. Copy one of the **sample prompts** according to the type of task you want to do
-3. Paste into ChatGPT, describe your requirements → get the code
-4. Create a new script, paste the code, fill in URL Pattern → save
+1. Open the script manager from the popup and go to **Templates**
+2. Select **Use template** and enter the website address, for example `*.youtube.com`
+3. Switch on **Run automatically**, or leave it off and press **Run** in the popup when you need it
+4. Save, then reload the website
+
+### With AI
+
+1. On the website, open the popup and select **Ask AI for a script**
+2. Say what you want, then select **Point at it on the page** and click the part you mean
+3. Copy the prompt into ChatGPT, Claude or Gemini. It can include text from the page, so read it first
+4. Paste the reply back and select **Make it a script**. Read the code before you save it
 
 ### URL Pattern
 
 | Pattern | Meaning |
 |---|---|
 | `*` | Run on all pages |
-| `*.youtube.com` | All YouTube pages |
-| `*.tiki.vn/product/*` | Only Tiki product pages |
+| `*.youtube.com` | All of YouTube, with or without a subdomain |
+| `*.tiki.vn/product/*` | Tiki product pages on `www` and other subdomains |
+| `github.com/issues` | Any address that contains this text |
 | `https://docs.google.com/*` | All Google Docs |
 
 ## Security Warning
@@ -85,7 +93,7 @@ JavaScript scripts can access page content and JavaScript-accessible browser sto
 
 - **Do not** paste code from strangers sent via social media, Zalo, Telegram
 - **Do not** run scripts on banking, e-wallet, or important login pages
-- **Should** read the code carefully or have ChatGPT explain it before running
+- **Should** read the code, or ask an AI to explain it, before running it
 
 ## Contributing
 
@@ -99,5 +107,12 @@ Pull requests and issues are always welcome. Some ways to contribute:
 
 If the extension is useful to you, please support the author with a Chupa Chups ☕
 
-[![Buy me a Chupa Chups](https://img.shields.io/badge/Buy%20me%20a%20Chupa%20Chups-🍭-f5a623?style=flat-square)](https://www.buymeacoffee.com/thuandv)
+[![Buy me a Chupa Chups](https://img.shields.io/badge/Buy%20me%20a%20Chupa%20Chups-🍭-ff6b1a?style=flat-square)](https://www.buymeacoffee.com/thuandv)
 
+## License
+
+Injector is free software under the [GNU GPL 3.0](LICENSE) or later, from version 2.2.0.
+
+You may use, change and share it, also commercially. If you share your version, publish its source under the same license and keep the credit **“Based on Injector by ThuanD”** with a link to this repository, as described in [NOTICE](NOTICE). Scripts you write yourself are yours.
+
+The bundled fonts use the [SIL Open Font License](Injector-Extension/fonts).

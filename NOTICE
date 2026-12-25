@@ -1,0 +1,38 @@
+Injector
+Copyright (C) 2025-2026 ThuanD
+https://github.com/ThuanD/Injector
+
+This program is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+This program is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR A
+PARTICULAR PURPOSE. See the GNU General Public License in the LICENSE file, or
+at https://www.gnu.org/licenses/, for more details.
+
+ADDITIONAL TERMS under section 7 of the GNU General Public License, version 3
+
+1. Attribution, section 7(b). You must keep this author attribution in the
+   source files and in the Appropriate Legal Notices displayed by any work that
+   contains this material:
+
+       Based on Injector by ThuanD - https://github.com/ThuanD/Injector
+
+   In an unmodified copy, the notice in Settings, "Injector by ThuanD" with a
+   link to the address above, meets this requirement.
+
+2. Origin, section 7(c). You must not misrepresent the origin of this material.
+   Modified versions must be marked in a reasonable way as different from the
+   original.
+
+3. Name and logo, section 7(e). This license grants no rights under trademark
+   law to use the name "Injector" or its logo, beyond what the attribution in
+   term 1 needs.
+
+FONTS
+
+The fonts in Injector-Extension/fonts are not covered by the terms above. They
+are used under the SIL Open Font License 1.1. Each font's copyright notice and
+license are in that folder.

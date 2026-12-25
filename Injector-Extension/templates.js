@@ -14,8 +14,8 @@ const SCRIPT_TEMPLATES = {
   blockNewWindows: {
     name: "Block New Windows & Tabs",
     description:
-      "Stop click-hijack popups and pop-unders — forces every link to open in the current tab and intercepts window.open / .target='_blank' tricks.",
-    category: "🧹 DOM Cleanup",
+      "Stops pages from opening new tabs and windows. Links open in the current tab, and pop-ups to other sites are blocked with a small notice.",
+    category: "Cleanup",
     code: `(function blockNewWindows() {
   'use strict';
 
@@ -39,17 +39,48 @@ const SCRIPT_TEMPLATES = {
   const nativeWindowOpen = window.open ? window.open.bind(window) : null;
 
   // ── 1. Hard override window.open ──
+  // A pop-up to another site is dropped. Loading it in this tab instead would
+  // only swap your page for the ad. Same-site pop-ups open in this tab.
   const blockOpen = function (url, ...rest) {
-    if (typeof url === 'string' && ALLOW_OPEN_PATTERNS.some((re) => re.test(url))) {
-      log('Allowed window.open (matches allowlist):', url);
+    const raw = String(url || '');
+    if (ALLOW_OPEN_PATTERNS.some((re) => re.test(raw))) {
+      log('Allowed window.open (matches allowlist):', raw);
       return nativeWindowOpen ? nativeWindowOpen(url, ...rest) : null;
     }
 
-    log('Blocked window.open:', url);
-    if (url && url !== 'about:blank' && !/^javascript:/i.test(url)) {
-      location.href = url;
-    }
+    log('Blocked window.open:', raw);
+    let target = null;
+    try { target = new URL(raw, location.href); } catch (e) {}
+    if (!raw || !target || !/^https?:$/.test(target.protocol)) return null;
+    if (target.origin === location.origin) location.href = target.href;
+    else notice(target);
     return null;
+  };
+
+  // Small message with a way through, in case the pop-up was wanted.
+  let blocked = 0;
+  const notice = (target) => {
+    blocked++;
+    let host = document.getElementById('injector-blocked-notice');
+    if (!host) {
+      host = document.createElement('div');
+      host.id = 'injector-blocked-notice';
+      host.style.cssText = 'all:initial;position:fixed;left:16px;bottom:16px;z-index:2147483646';
+      host.attachShadow({ mode: 'open' });
+      (document.body || document.documentElement).appendChild(host);
+    }
+    const box = document.createElement('div');
+    box.style.cssText = 'display:flex;gap:12px;align-items:center;padding:10px 14px;border:1.5px solid #0d0d0d;border-radius:0;background:#e4e4e1;color:#0d0d0d;font:14px/1.4 system-ui,sans-serif';
+    const text = document.createElement('span');
+    text.textContent = (blocked > 1 ? blocked + ' pop-ups blocked. Last: ' : 'Pop-up blocked: ') + target.hostname;
+    const link = document.createElement('a');
+    link.textContent = 'Open here';
+    link.href = target.href;
+    link.style.cssText = 'color:#0d0d0d;font-weight:600;white-space:nowrap';
+    box.append(text, link);
+    host.shadowRoot.replaceChildren(box);
+    clearTimeout(notice.timer);
+    notice.timer = setTimeout(() => host.remove(), 6000);
   };
 
   try {
@@ -147,42 +178,60 @@ const SCRIPT_TEMPLATES = {
   downloadAllImages: {
     name: "Download All Images",
     description:
-      "Download all images on page (only significant size images, skip small icons).",
-    category: "🖱 Automation",
-    code: `(function downloadImages() {
-  const MIN_SIZE   = 100; // px — skip images smaller than this
-  const MAX_BATCH  = 20;  // max images at once
+      "Saves the images on the page to your Downloads folder, skipping small icons. Up to 20 at a time.",
+    category: "Automation",
+    verified: true,
+    code: `(async function downloadImages() {
+  const MIN_SIZE  = 100; // px, skip images smaller than this
+  const MAX_BATCH = 20;  // most images saved in one go
 
-  const imgs = [...document.querySelectorAll('img')]
-    .filter(img => {
-      const src = img.src || img.dataset.src || img.dataset.lazySrc;
-      return src &&
-        !src.startsWith('data:') &&
-        img.naturalWidth  >= MIN_SIZE &&
-        img.naturalHeight >= MIN_SIZE;
-    });
+  const seen = new Set();
+  const images = [...document.querySelectorAll('img')].filter((img) => {
+    const src = img.currentSrc || img.src;
+    if (!src || src.startsWith('data:') || seen.has(src)) return false;
+    if (img.naturalWidth < MIN_SIZE || img.naturalHeight < MIN_SIZE) return false;
+    seen.add(src);
+    return true;
+  });
 
-  if (imgs.length === 0) {
-    console.log('[Injector] No qualifying images found');
+  if (images.length === 0) {
+    alert('No images larger than ' + MIN_SIZE + 'px on this page.');
     return;
   }
 
-  const toDownload = imgs.slice(0, MAX_BATCH);
-  if (!confirm('Download ' + toDownload.length + ' images?\n(Min size: ' + MIN_SIZE + 'px, max batch: ' + MAX_BATCH + ')')) return;
+  const batch = images.slice(0, MAX_BATCH);
+  const more = images.length > batch.length ? ' (the first of ' + images.length + ')' : '';
+  if (!confirm('Save ' + batch.length + ' image(s)' + more + ' from this page?')) return;
 
-  toDownload.forEach((img, i) => {
-    setTimeout(() => {
-      const src = img.src || img.dataset.src;
-      const ext = src.split('.').pop().split('?')[0] || 'jpg';
-      const a   = document.createElement('a');
-      a.href     = src;
-      a.download = 'image-' + (i + 1) + '.' + ext;
-      a.target   = '_blank';
+  const TYPES = { 'image/jpeg': 'jpg', 'image/svg+xml': 'svg', 'image/x-icon': 'ico' };
+  const refused = [];
+
+  for (let i = 0; i < batch.length; i++) {
+    const src = batch[i].currentSrc || batch[i].src;
+    try {
+      // Fetch first: the browser ignores "download" on links to other sites.
+      const response = await fetch(src);
+      if (!response.ok) throw new Error('HTTP ' + response.status);
+      const blob = await response.blob();
+      const type = blob.type.split(';')[0];
+      const ext = TYPES[type] || type.split('/')[1] || 'jpg';
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = location.hostname + '-' + String(i + 1).padStart(2, '0') + '.' + ext;
       a.click();
-    }, i * 300); // delay to avoid browser blocking
-  });
+      setTimeout(() => URL.revokeObjectURL(url), 60000);
+      await new Promise((done) => setTimeout(done, 300));
+    } catch (error) {
+      refused.push(src);
+    }
+  }
 
-  console.log('[Injector] Downloading', toDownload.length, 'images...');
+  console.log('[Injector] Saved', batch.length - refused.length, 'image(s)');
+  if (refused.length) {
+    console.warn('[Injector] The image host refused these:', refused);
+    alert('Saved ' + (batch.length - refused.length) + ' of ' + batch.length + '. The site hosting the others does not allow saving them this way. Their links are in the console.');
+  }
 })();`,
   },
 
@@ -191,10 +240,10 @@ const SCRIPT_TEMPLATES = {
   // ══════════════════════════════════════════
 
   douyinVideoSaver: {
-    name: "Douyin — Save Video",
+    name: "Douyin: Save Video",
     description:
       "Adds a floating ⬇ button on douyin.com that saves the video you are currently watching, named after its author and caption.",
-    category: "💬 Social Media",
+    category: "Social media",
     verified: true,
     code: `(function douyinVideoSaver() {
   'use strict';
@@ -673,26 +722,24 @@ const SCRIPT_TEMPLATES = {
   const STYLE = \`
     .btn {
       width: 48px; height: 48px;
-      border: none; border-radius: 50%;
-      background: #1f2430; color: #fff;
+      border: none; border-radius: 0;
+      background: #ff6b1a; color: #0d0d0d;
       font: 600 18px/1 system-ui, -apple-system, "Segoe UI", sans-serif;
       cursor: pointer;
       display: flex; align-items: center; justify-content: center;
-      box-shadow: 0 4px 16px rgba(0, 0, 0, .45);
       transition: transform .15s ease, background .15s ease;
     }
     .btn:hover { transform: scale(1.08); }
-    .btn.busy  { background: #2d6cdf; font-size: 13px; cursor: progress; }
-    .btn.done  { background: #23a05a; }
-    .btn.error { background: #d6453d; }
+    .btn.busy  { background: #e4e4e1; font-size: 13px; cursor: progress; }
+    .btn.done  { background: #e4e4e1; }
+    .btn.error { background: #b3261e; color: #fff; }
 
     .note {
       position: absolute; left: 0; bottom: 58px;
       width: 260px; padding: 10px 12px;
-      border-radius: 10px;
-      background: #1f2430; color: #f2f4f8;
+      border-radius: 0;
+      background: #0d0d0d; color: #ffffff;
       font: 12px/1.5 system-ui, -apple-system, "Segoe UI", sans-serif;
-      box-shadow: 0 4px 16px rgba(0, 0, 0, .45);
       opacity: 0; transform: translateY(6px); pointer-events: none;
       transition: opacity .2s ease, transform .2s ease;
     }
@@ -704,10 +751,15 @@ const SCRIPT_TEMPLATES = {
   host.style.cssText = 'position:fixed;left:18px;bottom:18px;z-index:2147483646;';
 
   const root = host.attachShadow({ mode: 'open' });
-  root.innerHTML =
-    '<style>' + STYLE + '</style>' +
-    '<button class="btn" type="button" title="Save this video"></button>' +
-    '<div class="note"></div>';
+  const style = document.createElement('style');
+  style.textContent = STYLE;
+  const saveButton = document.createElement('button');
+  saveButton.className = 'btn';
+  saveButton.type = 'button';
+  saveButton.title = 'Save this video';
+  const noteBox = document.createElement('div');
+  noteBox.className = 'note';
+  root.append(style, saveButton, noteBox);
 
   const btn = root.querySelector('.btn');
   const note = root.querySelector('.note');
@@ -750,7 +802,7 @@ const SCRIPT_TEMPLATES = {
     const info = resolve();
     if (!info) {
       setState('error');
-      say('Chưa bắt được video nào. Hãy tua/replay hoặc cuộn qua lại video rồi bấm lại — trình duyệt chỉ lộ link khi thực sự tải dữ liệu.');
+      say('No video found yet. Replay it or scroll away and back, then press again. The link only appears once the video starts loading.');
       return;
     }
 
@@ -775,8 +827,8 @@ const SCRIPT_TEMPLATES = {
       }
       busy = false;
       setState('error');
-      say('Tải trực tiếp thất bại (' + ((lastError && lastError.message) || 'network') +
-          '). Đang mở video ở tab mới — bấm chuột phải và chọn "Save video as...".');
+      say('Could not save it directly (' + ((lastError && lastError.message) || 'network') +
+          '). Opening the video in a new tab: right-click it and choose "Save video as...".');
       try { window.open(absolute(info.urls[0]), '_blank', 'noopener'); } catch (e) {}
       return;
     }
@@ -804,12 +856,12 @@ const SCRIPT_TEMPLATES = {
       save(zipBlob, baseName(info) + '.zip');
       busy = false;
       setState('done');
-      say('Douyin phát video/âm thanh dạng 2 stream tách — đã đóng gói vào 1 file .zip (trình duyệt chặn tải 2 file cùng lúc từ 1 click). Giải nén rồi ghép: ffmpeg -i *_video.mp4 -i *_audio.mp4 -c copy out.mp4');
+      say('Douyin sent picture and sound separately, so both are in one .zip. To join them: ffmpeg -i *_video.mp4 -i *_audio.mp4 -c copy out.mp4');
       log('saved zip (video+audio) for', info.id);
     } catch (err) {
       busy = false;
       setState('error');
-      say('Tải thất bại: ' + (err && err.message || 'network'));
+      say('Download failed: ' + (err && err.message || 'network'));
     }
   };
 
@@ -837,10 +889,17 @@ const SCRIPT_TEMPLATES = {
     name: "Local Storage Backup",
     description:
       "Download a local backup of this site's localStorage for troubleshooting or migration on the same origin.",
-    category: "Storage Backup",
+    category: "Site data",
     verified: true,
     code: `(function localStorageBackup() {
+  // Injector runs scripts again when an app changes page; open one panel only.
+  if (document.getElementById('injector-ls-backup')) return;
   const origin = location.origin;
+
+  // Some sites only accept HTML that comes from a trusted policy.
+  const html = (markup) => window.trustedTypes
+    ? trustedTypes.createPolicy('injector-' + Date.now(), { createHTML: (v) => v }).createHTML(markup)
+    : markup;
 
   // ── Collect localStorage ──
   const ls = {};
@@ -860,50 +919,50 @@ const SCRIPT_TEMPLATES = {
 
   // ── Show UI ──
   const panel = document.createElement('div');
+  panel.id = 'injector-ls-backup';
   panel.style.cssText = \`
-    position:fixed;inset:0;background:rgba(32,38,50,.28);
+    position:fixed;inset:0;background:rgba(13,13,13,.5);
     display:flex;align-items:center;justify-content:center;z-index:999999;
     font-family:system-ui,sans-serif;
   \`;
-  panel.innerHTML = \`
-    <div style="background:#f7f8fb;border:1px solid #c8ced8;border-radius:8px;
-      padding:24px;width:min(560px,95vw);max-height:85vh;overflow-y:auto;
-      box-shadow:0 18px 48px rgba(32,38,50,.18)">
+  panel.innerHTML = html(\`
+    <div style="background:#e4e4e1;border:1px solid #8a8a85;border-radius:0;
+      padding:24px;width:min(560px,95vw);max-height:85vh;overflow-y:auto">
 
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px">
-        <div style="font-size:16px;font-weight:700;color:#202632">Local Storage Backup</div>
-        <span id="wc-ex-close" style="cursor:pointer;color:#687386;font-weight:700;font-size:16px">×</span>
+        <div style="font-size:16px;font-weight:700;color:#0d0d0d">Local Storage Backup</div>
+        <button id="wc-ex-close" type="button" aria-label="Close" style="cursor:pointer;background:none;border:0;padding:4px 8px;color:#0d0d0d;font-size:20px;line-height:1">×</button>
       </div>
 
-      <div style="background:#eef1f6;border:1px solid #c8ced8;
-        border-radius:4px;padding:10px 13px;margin-bottom:16px;font-size:12px;color:#4b5669;line-height:1.6">
+      <div style="background:#d4d4cf;border:1px solid #8a8a85;
+        border-radius:0;padding:10px 13px;margin-bottom:16px;font-size:12px;color:#4a4a47;line-height:1.6">
         This backup contains localStorage only. Keep the downloaded file private because it may contain sensitive application data.
       </div>
 
-      <div style="background:#fff;border:1px solid #c8ced8;border-radius:4px;padding:12px;text-align:center;margin-bottom:14px">
-        <div style="font-size:20px;font-weight:700;color:#2456c5">\${lsCount}</div>
-        <div style="font-size:10px;color:#687386;margin-top:2px">LocalStorage items</div>
+      <div style="background:#f1f1ee;border:1px solid #8a8a85;border-radius:0;padding:12px;text-align:center;margin-bottom:14px">
+        <div style="font-size:20px;font-weight:700;color:#0d0d0d">\${lsCount}</div>
+        <div style="font-size:10px;color:#565652;margin-top:2px">LocalStorage items</div>
       </div>
 
-      <div style="font-size:11px;font-weight:600;color:#5a6480;margin-bottom:6px;text-transform:uppercase;letter-spacing:.07em">
+      <div style="font-size:13px;font-weight:600;color:#0d0d0d;margin-bottom:6px">
         Backup preview
       </div>
-      <textarea id="wc-ex-code" readonly style="width:100%;height:100px;background:#fff;border:1px solid #c8ced8;
-        border-radius:4px;padding:10px;color:#202632;font-family:ui-monospace,monospace;font-size:11px;
+      <textarea id="wc-ex-code" readonly style="box-sizing:border-box;width:100%;height:100px;background:#f1f1ee;border:1px solid #8a8a85;
+        border-radius:0;padding:10px;color:#0d0d0d;font-family:ui-monospace,monospace;font-size:11px;
         resize:none;outline:none;word-break:break-all;line-height:1.5"></textarea>
 
       <div style="display:flex;gap:8px;margin-top:12px">
-        <button id="wc-ex-copy" style="flex:1;padding:10px;background:#fff;
-          border:1px solid #c8ced8;border-radius:4px;color:#202632;font-weight:700;font-size:13px;cursor:pointer">
+        <button id="wc-ex-copy" style="flex:1;padding:10px;background:#f1f1ee;
+          border:1px solid #8a8a85;border-radius:0;color:#0d0d0d;font-weight:700;font-size:13px;cursor:pointer">
           Copy backup
         </button>
-        <button id="wc-ex-dl" style="padding:10px 16px;background:#2456c5;border:1px solid #2456c5;
-          border-radius:4px;color:#fff;font-size:13px;font-weight:700;cursor:pointer">
+        <button id="wc-ex-dl" style="padding:10px 16px;background:#ff6b1a;border:1px solid #0d0d0d;
+          border-radius:0;color:#0d0d0d;font-size:13px;font-weight:700;cursor:pointer">
           Download backup
         </button>
       </div>
     </div>
-  \`;
+  \`);
 
   document.body.appendChild(panel);
 
@@ -943,10 +1002,17 @@ const SCRIPT_TEMPLATES = {
     name: "Local Storage Restore",
     description:
       "Restore a localStorage backup on the exact same site origin, then reload the page.",
-    category: "Storage Backup",
+    category: "Site data",
     verified: true,
     code: `(function localStorageRestore() {
+  // Injector runs scripts again when an app changes page; open one panel only.
+  if (document.getElementById('injector-ls-restore')) return;
   const origin = location.origin;
+
+  // Some sites only accept HTML that comes from a trusted policy.
+  const html = (markup) => window.trustedTypes
+    ? trustedTypes.createPolicy('injector-' + Date.now(), { createHTML: (v) => v }).createHTML(markup)
+    : markup;
 
   // ── Apply local backup data ──
   function applySession(payload) {
@@ -965,53 +1031,56 @@ const SCRIPT_TEMPLATES = {
 
   // ── UI ──
   const panel = document.createElement('div');
+  panel.id = 'injector-ls-restore';
   panel.style.cssText = \`
-    position:fixed;inset:0;background:rgba(32,38,50,.28);
+    position:fixed;inset:0;background:rgba(13,13,13,.5);
     display:flex;align-items:center;justify-content:center;z-index:999999;
     font-family:system-ui,sans-serif;
   \`;
-  panel.innerHTML = \`
-    <div style="background:#f7f8fb;border:1px solid #c8ced8;border-radius:8px;
-      padding:24px;width:min(520px,95vw);box-shadow:0 18px 48px rgba(32,38,50,.18)">
+  panel.innerHTML = html(\`
+    <div style="background:#e4e4e1;border:1px solid #8a8a85;border-radius:0;
+      padding:24px;width:min(520px,95vw)">
 
       <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px">
-        <div style="font-size:16px;font-weight:700;color:#202632">Local Storage Restore</div>
-        <span id="wc-im-close" style="cursor:pointer;color:#687386;font-weight:700;font-size:16px">×</span>
+        <div style="font-size:16px;font-weight:700;color:#0d0d0d">Local Storage Restore</div>
+        <button id="wc-im-close" type="button" aria-label="Close" style="cursor:pointer;background:none;border:0;padding:4px 8px;color:#0d0d0d;font-size:20px;line-height:1">×</button>
       </div>
 
-      <div style="background:#eef1f6;border:1px solid #c8ced8;
-        border-radius:4px;padding:10px 13px;margin-bottom:16px;font-size:12px;color:#4b5669;line-height:1.6">
+      <div style="background:#d4d4cf;border:1px solid #8a8a85;
+        border-radius:0;padding:10px 13px;margin-bottom:16px;font-size:12px;color:#4a4a47;line-height:1.6">
         Only backups created for this exact site origin can be restored. Existing keys with the same name will be replaced. Only import backups you created or received from a source you trust.
       </div>
 
-      <div style="font-size:11px;font-weight:600;color:#5a6480;margin-bottom:6px;text-transform:uppercase;letter-spacing:.07em">
-        Paste backup JSON
-      </div>
-      <textarea id="wc-im-input" placeholder="Paste backup JSON" style="width:100%;height:100px;
-        background:#fff;border:1px solid #c8ced8;border-radius:4px;
-        padding:10px;color:#202632;font-family:ui-monospace,monospace;font-size:11px;
+      <label style="display:block;font-size:13px;font-weight:600;color:#0d0d0d;margin-bottom:10px">
+        Choose the backup file
+        <input id="wc-im-file" type="file" accept=".json,application/json" style="display:block;margin-top:6px;font-size:13px">
+      </label>
+      <div style="font-size:13px;font-weight:600;color:#0d0d0d;margin-bottom:6px">or paste its contents</div>
+      <textarea id="wc-im-input" placeholder="Paste backup JSON" style="box-sizing:border-box;width:100%;height:100px;
+        background:#f1f1ee;border:1px solid #8a8a85;border-radius:0;
+        padding:10px;color:#0d0d0d;font-family:ui-monospace,monospace;font-size:11px;
         resize:none;outline:none;line-height:1.5;margin-bottom:8px"></textarea>
 
-      <div id="wc-im-preview" style="display:none;background:#fff;border:1px solid #c8ced8;
-        border-radius:4px;padding:12px;margin-bottom:12px;font-size:12px;color:#4b5669;line-height:1.7"></div>
+      <div id="wc-im-preview" style="display:none;background:#f1f1ee;border:1px solid #8a8a85;
+        border-radius:0;padding:12px;margin-bottom:12px;font-size:12px;color:#4a4a47;line-height:1.7"></div>
 
-      <div id="wc-im-domain-warn" style="display:none;background:#fff4dd;
-        border:1px solid #d9b65b;border-radius:4px;padding:10px 13px;
-        margin-bottom:12px;font-size:12px;color:#74510a"></div>
+      <div id="wc-im-domain-warn" style="display:none;background:#ff6b1a;
+        border:1px solid #0d0d0d;border-radius:0;padding:10px 13px;
+        margin-bottom:12px;font-size:12px;color:#0d0d0d"></div>
 
       <div style="display:flex;gap:8px">
-        <button id="wc-im-preview-btn" style="flex:1;padding:10px;background:#fff;
-          border:1px solid #c8ced8;border-radius:4px;color:#202632;font-size:13px;cursor:pointer">
+        <button id="wc-im-preview-btn" style="flex:1;padding:10px;background:#f1f1ee;
+          border:1px solid #8a8a85;border-radius:0;color:#0d0d0d;font-size:13px;cursor:pointer">
           Validate backup
         </button>
-        <button id="wc-im-apply" disabled style="flex:2;padding:10px;background:#c8ced8;
-          border:1px solid #c8ced8;border-radius:4px;color:#687386;font-weight:700;font-size:13px;cursor:not-allowed;
+        <button id="wc-im-apply" disabled style="flex:2;padding:10px;background:#d4d4cf;
+          border:1px solid #8a8a85;border-radius:0;color:#565652;font-weight:700;font-size:13px;cursor:not-allowed;
           transition:all .2s">
           Restore and reload
         </button>
       </div>
     </div>
-  \`;
+  \`);
 
   document.body.appendChild(panel);
   const $ = (selector) => panel.querySelector(selector);
@@ -1020,8 +1089,26 @@ const SCRIPT_TEMPLATES = {
 
   let parsedPayload = null;
 
+  const setReady = (ready) => {
+    const button = $('#wc-im-apply');
+    button.disabled = !ready;
+    button.style.background = ready ? '#ff6b1a' : '#d4d4cf';
+    button.style.color = ready ? '#0d0d0d' : '#565652';
+    button.style.cursor = ready ? 'pointer' : 'not-allowed';
+  };
+
+  $('#wc-im-file').onchange = async (event) => {
+    const file = event.target.files[0];
+    if (!file) return;
+    $('#wc-im-input').value = await file.text();
+    $('#wc-im-preview-btn').click();
+  };
+  $('#wc-im-input').oninput = () => { parsedPayload = null; setReady(false); };
+
   $('#wc-im-preview-btn').onclick = () => {
     const raw = $('#wc-im-input').value.trim();
+    setReady(false);
+    $('#wc-im-domain-warn').style.display = 'none';
     if (!raw) return;
 
     try {
@@ -1033,7 +1120,7 @@ const SCRIPT_TEMPLATES = {
       const preview = $('#wc-im-preview');
       preview.style.display = 'block';
       preview.textContent = error.message;
-      preview.style.color = '#b52b47';
+      preview.style.color = '#b3261e';
       return;
     }
 
@@ -1042,10 +1129,10 @@ const SCRIPT_TEMPLATES = {
 
     const preview = $('#wc-im-preview');
     preview.style.display = 'block';
-    preview.style.color = '#4b5669';
+    preview.style.color = '#4a4a47';
     preview.textContent = '';
     const heading = document.createElement('div');
-    heading.style.cssText = 'margin-bottom:8px;font-weight:600;color:#202632';
+    heading.style.cssText = 'margin-bottom:8px;font-weight:600;color:#0d0d0d';
     heading.textContent = 'Backup ready';
     const originRow = document.createElement('div');
     originRow.textContent = 'Origin: ' + String(srcOrigin);
@@ -1055,18 +1142,12 @@ const SCRIPT_TEMPLATES = {
     const domainWarn = $('#wc-im-domain-warn');
     if (srcOrigin !== origin) {
       domainWarn.style.display = 'block';
-      domainWarn.innerHTML = 'This backup belongs to a different origin and cannot be restored here.';
+      domainWarn.textContent = 'This backup belongs to ' + String(srcOrigin) + ' and cannot be restored here.';
       return;
     }
     domainWarn.style.display = 'none';
 
-    // Unlock Import button
-    const applyBtn = $('#wc-im-apply');
-    applyBtn.disabled = false;
-    applyBtn.style.background = '#2456c5';
-    applyBtn.style.borderColor = '#2456c5';
-    applyBtn.style.color = '#fff';
-    applyBtn.style.cursor = 'pointer';
+    setReady(true);
   };
 
   $('#wc-im-apply').onclick = () => {
@@ -1086,7 +1167,7 @@ const SCRIPT_TEMPLATES = {
     name: "Telegram Notification Sample",
     description:
       "Send a test message through Injector's approved request API. Add your bot token and chat ID before enabling it.",
-    category: "📣 Notifications",
+    category: "Notifications",
     verified: true,
     executionContext: "isolated",
     networkPermissions: ["https://api.telegram.org"],
@@ -1102,10 +1183,13 @@ const SCRIPT_TEMPLATES = {
     return;
   }
 
+  // Telegram rejects the whole message if a title contains a bare < or &.
+  const safe = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+
   const message = [
     '<b>Injector test message</b>',
-    'Page: ' + document.title,
-    'URL: ' + location.href,
+    'Page: ' + safe(document.title),
+    'URL: ' + safe(location.href),
     'Sent: ' + new Date().toLocaleString(),
   ].join('\\n');
 
@@ -1116,7 +1200,10 @@ const SCRIPT_TEMPLATES = {
       headers: { 'Content-Type': 'application/json' },
       body: { chat_id: CHAT_ID, text: message, parse_mode: 'HTML' },
     });
-    console.log('[Injector] Telegram notification sent:', response.status);
+    if (!response.ok) {
+      throw new Error((response.data && response.data.description) || 'HTTP ' + response.status);
+    }
+    console.log('[Injector] Telegram notification sent');
   } catch (error) {
     console.error('[Injector] Telegram notification failed:', error.message);
   }

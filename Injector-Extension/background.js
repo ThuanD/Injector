@@ -17,6 +17,8 @@ class BackgroundScriptManager {
   constructor() {
     this.logs = [];
     this.MAX_LOGS = 100;
+    this.queue = Promise.resolve();
+    this.manualRuns = new Set();
     this.init();
   }
 
@@ -35,6 +37,47 @@ class BackgroundScriptManager {
     chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       this.handleMessage(request, sender, sendResponse);
       return true; // Keep message channel open for async responses
+    });
+
+    this.setupUserScripts();
+  }
+
+  /**
+   * Storage has no transactions. Every read-modify-write goes through this
+   * queue so that two messages arriving together cannot overwrite each other.
+   */
+  updateStorage(key, change) {
+    const task = this.queue.then(async () => {
+      const stored = (await chrome.storage.local.get(key))[key] || {};
+      const result = await change(stored);
+      await chrome.storage.local.set({ [key]: stored });
+      return result;
+    });
+    this.queue = task.catch(() => {});
+    return task;
+  }
+
+  /**
+   * chrome.userScripts exists only after the user grants the optional
+   * permission and turns on "Allow User Scripts" for Injector. It is the only
+   * way Manifest V3 lets an extension run user code outside the page's CSP.
+   */
+  userScriptsReady() {
+    try {
+      return typeof chrome.userScripts?.execute === "function";
+    } catch {
+      return false;
+    }
+  }
+
+  setupUserScripts() {
+    if (!this.userScriptsReady() || this.userScriptsConfigured) return;
+    this.userScriptsConfigured = true;
+    chrome.userScripts.configureWorld({ messaging: true });
+    chrome.runtime.onUserScriptMessage.addListener((request, sender, sendResponse) => {
+      if (request?.action !== "networkRequest") return false;
+      this.makeNetworkRequest(request.scriptId, request.request, sendResponse);
+      return true;
     });
   }
   /**
@@ -107,28 +150,25 @@ class BackgroundScriptManager {
             sendResponse({ tab: tabs[0] || null });
           });
           break;
-        case "executeScript":
-          await this.executeScriptInTab(
-            request.tabId,
-            request.code,
-            request.scriptId,
-            sendResponse,
-          );
-          break;
-        case "executeScriptInMainWorld": {
+        case "runScript": {
           const tabId = request.tabId ?? sender.tab?.id;
           if (!tabId) {
             sendResponse({ error: "No tab ID available" });
             break;
           }
-          await this.executeScriptInMainWorld(
-            tabId,
-            request.code,
-            request.scriptId,
-            sendResponse,
-          );
+          sendResponse(await this.runScript(tabId, request.scriptId, Boolean(request.manual)));
           break;
         }
+        case "deleteAllScripts":
+          await this.updateStorage("userScripts", (scripts) => {
+            Object.keys(scripts).forEach((id) => delete scripts[id]);
+          });
+          sendResponse({ success: true });
+          break;
+        case "getCapabilities":
+          this.setupUserScripts();
+          sendResponse({ userScripts: this.userScriptsReady() });
+          break;
         case "getSettings":
           await this.getSettings(sendResponse);
           break;
@@ -190,8 +230,10 @@ class BackgroundScriptManager {
    * @param {Function} sendResponse - Function to send success confirmation
    */
   async saveScript(scriptId, scriptData, sendResponse) {
-    const { userScripts } = await chrome.storage.local.get("userScripts");
-    const scripts = userScripts || {};
+    if (!scriptData || typeof scriptData.code !== "string" || !scriptData.code.trim()) {
+      sendResponse({ error: "This entry has no script code" });
+      return;
+    }
 
     // If scriptId is not provided or is empty, generate a new ID
     const finalScriptId =
@@ -202,14 +244,17 @@ class BackgroundScriptManager {
           "_" +
           Math.random().toString(36).substr(2, 9);
 
-    scripts[finalScriptId] = {
-      ...scriptData,
-      enabled: true,
-      createdAt: scripts[finalScriptId]?.createdAt || Date.now(),
-      updatedAt: Date.now(),
-    };
+    await this.updateStorage("userScripts", (scripts) => {
+      scripts[finalScriptId] = {
+        ...scriptData,
+        name: String(scriptData.name || scriptData.pattern || finalScriptId),
+        // An imported script that was off must stay off.
+        enabled: scriptData.enabled !== false,
+        createdAt: scripts[finalScriptId]?.createdAt || scriptData.createdAt || Date.now(),
+        updatedAt: Date.now(),
+      };
+    });
 
-    await chrome.storage.local.set({ userScripts: scripts });
     this.addLog(`Script saved: ${scriptData.name}`, "save");
     sendResponse({ success: true, scriptId: finalScriptId });
   }
@@ -220,17 +265,13 @@ class BackgroundScriptManager {
    * @param {Function} sendResponse - Function to send deletion confirmation
    */
   async deleteScript(scriptId, sendResponse) {
-    const { userScripts } = await chrome.storage.local.get("userScripts");
-    const scripts = userScripts || {};
-
-    if (scripts[scriptId]) {
+    const found = await this.updateStorage("userScripts", (scripts) => {
+      if (!scripts[scriptId]) return false;
       delete scripts[scriptId];
-      await chrome.storage.local.set({ userScripts: scripts });
-      this.addLog(`Script deleted: ${scriptId}`, "delete");
-      sendResponse({ success: true });
-    } else {
-      sendResponse({ error: "Script not found" });
-    }
+      return true;
+    });
+    if (found) this.addLog(`Script deleted: ${scriptId}`, "delete");
+    sendResponse(found ? { success: true } : { error: "Script not found" });
   }
 
   /**
@@ -240,276 +281,245 @@ class BackgroundScriptManager {
    * @param {Function} sendResponse - Function to send confirmation
    */
   async toggleScript(scriptId, enabled, sendResponse) {
-    const { userScripts } = await chrome.storage.local.get("userScripts");
-    const scripts = userScripts || {};
-
-    if (scripts[scriptId]) {
+    const found = await this.updateStorage("userScripts", (scripts) => {
+      if (!scripts[scriptId]) return false;
       scripts[scriptId].enabled = enabled;
-      await chrome.storage.local.set({ userScripts: scripts });
-      this.addLog(
-        `Script ${enabled ? "enabled" : "disabled"}: ${scriptId}`,
-        "toggle",
-      );
-      sendResponse({ success: true });
+      return true;
+    });
+    if (found) {
+      this.addLog(`Script ${enabled ? "enabled" : "disabled"}: ${scriptId}`, "toggle");
     }
+    sendResponse(found ? { success: true } : { error: "Script not found" });
   }
 
   /**
-   * Execute script in isolated world context of a tab
-   * Uses chrome.scripting.executeScript with function injection
+   * Run one stored script in a tab and record what really happened.
    *
    * @param {number} tabId - Target tab ID
-   * @param {string} code - JavaScript code to execute
-   * @param {string} scriptId - Script identifier for logging
-   * @param {Function} sendResponse - Function to send execution result
+   * @param {string} scriptId - Key of the script in userScripts
+   * @param {boolean} manual - True when the user pressed Run
+   * @returns {Promise<{success: true}|{error: string}>}
    */
-  async executeScriptInTab(tabId, code, scriptId, sendResponse) {
-    try {
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        func: (scriptCode) => {
-          try {
-            // Create a function from the code and execute it
-            const fn = new Function(scriptCode);
-            fn();
-          } catch (error) {
-            console.error("Script execution error:", error);
-            throw error;
-          }
-        },
-        args: [code],
-      });
+  async runScript(tabId, scriptId, manual) {
+    const { userScripts } = await chrome.storage.local.get("userScripts");
+    const script = userScripts?.[scriptId];
+    if (!script) return { error: "Script not found" };
 
-      this.addLog(`Executed: ${scriptId}`, "execute", "success");
-      this.recordLastRun(scriptId, "success");
-      sendResponse({ success: true });
+    // Pressing Run allows API calls from a script that is switched off.
+    if (manual) this.manualRuns.add(scriptId);
+
+    let outcome;
+    try {
+      this.setupUserScripts();
+      if (this.userScriptsReady()) {
+        outcome = await this.runWithUserScripts(tabId, scriptId, script);
+      } else if (script.executionContext === "isolated") {
+        outcome = {
+          error: "API scripts need “Allow User Scripts”. Turn it on in Injector → Settings.",
+        };
+      } else {
+        outcome = await this.runWithScriptTag(tabId, script);
+      }
     } catch (error) {
-      this.addLog(`Failed: ${scriptId}`, "execute", "error");
-      this.recordLastRun(scriptId, "error", error.message);
-      sendResponse({ error: error.message });
+      outcome = { error: error.message };
     }
+
+    this.addLog(
+      `${outcome.error ? "Failed" : "Executed"}: ${script.name}`,
+      "execute",
+      outcome.error ? "error" : "success",
+    );
+    await this.recordLastRun(scriptId, outcome.error ? "error" : "success", outcome.error);
+    return outcome.error ? { error: outcome.error } : { success: true };
+  }
+
+  async runWithUserScripts(tabId, scriptId, script) {
+    const isolated = script.executionContext === "isolated";
+    // The API object only exists in the isolated world, so the page can
+    // neither see the request nor call it.
+    const api = isolated
+      ? `const Injector = Object.freeze({
+           request: (request) => chrome.runtime
+             .sendMessage({ action: "networkRequest", scriptId: ${JSON.stringify(scriptId)}, request })
+             .then((r) => { if (r && r.success) return r; throw new Error((r && r.error) || "Network request failed"); }),
+         });`
+      : "";
+    const code = `(() => {
+      try {
+        ${api}
+        (function () {
+${script.code}
+        }).call(window);
+        return { ok: true };
+      } catch (error) {
+        console.error("[Injector] " + ${JSON.stringify(String(script.name))} + ":", error);
+        return { error: String((error && error.message) || error) };
+      }
+    })()`;
+
+    const [frame] = await chrome.userScripts.execute({
+      target: { tabId },
+      world: isolated ? "USER_SCRIPT" : "MAIN",
+      injectImmediately: true,
+      js: [{ code }],
+    });
+    if (frame?.error) return { error: frame.error };
+    return frame?.result?.ok
+      ? { ok: true }
+      : { error: frame?.result?.error || "The script could not start. Check it for syntax errors." };
   }
 
   /**
-   * Execute script in MAIN world context using blob URL technique
-   *
-   * This is THE ONLY METHOD that bypasses strict CSP with nonce:
-   * - Creates a blob:// URL containing the script
-   * - Blob URLs are exempt from CSP script-src restrictions
-   * - Works on sites like Binance that use nonce-based CSP
-   *
-   * How it works:
-   * 1. Create a Blob containing the JavaScript code
-   * 2. Create a URL from the Blob (blob://...)
-   * 3. Inject <script src="blob://...">
-   * 4. Browser loads and executes the blob (CSP doesn't block blob://)
-   * 5. Clean up the blob URL after execution
-   *
-   * @param {number} tabId - Target tab ID
-   * @param {string} code - JavaScript code to execute
-   * @param {string} scriptId - Script identifier for logging
-   * @param {Function} sendResponse - Function to send execution result
+   * Default path: add the code to the page as a script element. The page's own
+   * Content Security Policy applies, so a strict site can still refuse it.
    */
-  async executeScriptInMainWorld(tabId, code, scriptId, sendResponse) {
-    try {
-      await chrome.scripting.executeScript({
-        target: { tabId },
-        world: "MAIN",
-        func: (scriptCode, scriptName) => {
-          const flagName =
-            "injector_run_" + Math.random().toString(36).substr(2, 9);
+  async runWithScriptTag(tabId, script) {
+    const [frame] = await chrome.scripting.executeScript({
+      target: { tabId },
+      world: "MAIN",
+      args: [script.code, String(script.name)],
+      func: async (userCode, name) => {
+        const key = "__injector_" + Math.random().toString(36).slice(2);
+        const code = `window[${JSON.stringify(key)}] = "started";
+(function () { try { (function () {
+${userCode}
+}).call(window); window[${JSON.stringify(key)}] = "ok"; } catch (error) {
+  window[${JSON.stringify(key)}] = "error:" + ((error && error.message) || error);
+  console.error("[Injector] " + ${JSON.stringify(name)} + ":", error);
+} })();`;
 
-          const wrappedCode = `
-            window['${flagName}'] = true;
-            (function() {
-                try {
-                    ${scriptCode}
-                    console.log('[Injector] Script executed: ${scriptName}');
-                } catch (error) {
-                    console.error('[Injector] Script execution error in "${scriptName}":', error);
-                }
-            })();
-          `;
-
-          const getNonce = () => {
-            const script = document.querySelector("script[nonce]");
-            if (script) return script.nonce || script.getAttribute("nonce");
-            for (const s of document.scripts) {
-              if (s.nonce || s.getAttribute("nonce"))
-                return s.nonce || s.getAttribute("nonce");
-            }
-            return null;
-          };
-
-          const nonce = getNonce();
-
-          // ==========================================
-          // FALLBACK 1: INLINE SCRIPT
-          // ==========================================
-          try {
-            const s1 = document.createElement("script");
-            s1.textContent = wrappedCode;
-            if (nonce) s1.setAttribute("nonce", nonce);
-            (document.head || document.documentElement).appendChild(s1);
-            s1.remove();
-          } catch (e) {}
-
-          if (window[flagName]) {
-            delete window[flagName];
-            return;
+        // Sites such as YouTube only accept script text from a trusted policy.
+        let trusted = { createScript: (v) => v, createScriptURL: (v) => v };
+        try {
+          if (window.trustedTypes) {
+            trusted = window.trustedTypes.createPolicy(key, {
+              createScript: (v) => v,
+              createScriptURL: (v) => v,
+            });
           }
+        } catch {}
 
-          // ==========================================
-          // FALLBACK 2: BLOB URL
-          // ==========================================
+        const nonce = [...document.scripts].map((s) => s.nonce).find(Boolean);
+        const parent = document.head || document.documentElement;
+        let syntaxError = "";
+        const onError = (event) => {
+          if (event.error instanceof SyntaxError || /SyntaxError/.test(event.message || "")) {
+            syntaxError = event.message.replace(/^Uncaught /, "");
+          }
+        };
+        const outcome = () => {
+          const state = window[key];
+          delete window[key];
+          if (state === "ok") return { ok: true };
+          if (syntaxError) return { error: syntaxError };
+          if (typeof state === "string") return { error: state.replace(/^error:/, "") };
+          return null;
+        };
+
+        window.addEventListener("error", onError);
+        try {
+          const inline = document.createElement("script");
+          if (nonce) inline.nonce = nonce;
+          inline.textContent = trusted.createScript(code);
+          parent.appendChild(inline);
+          inline.remove();
+        } catch {}
+        let result = outcome();
+
+        if (!result) {
           try {
-            const s2 = document.createElement("script");
-            const blob = new Blob([wrappedCode], { type: "text/javascript" });
-            const url = URL.createObjectURL(blob);
-            s2.src = url;
-            if (nonce) s2.setAttribute("nonce", nonce);
+            const url = URL.createObjectURL(new Blob([code], { type: "text/javascript" }));
+            await new Promise((done) => {
+              const tag = document.createElement("script");
+              if (nonce) tag.nonce = nonce;
+              tag.onload = tag.onerror = done;
+              tag.src = trusted.createScriptURL(url);
+              parent.appendChild(tag);
+              setTimeout(done, 1500);
+            });
+            URL.revokeObjectURL(url);
+          } catch {}
+          result = outcome();
+        }
+        window.removeEventListener("error", onError);
+        return result || { blocked: true };
+      },
+    });
 
-            s2.onload = () => {
-              URL.revokeObjectURL(url);
-              s2.remove();
-              delete window[flagName];
-            };
-
-            s2.onerror = () => {
-              URL.revokeObjectURL(url);
-              s2.remove();
-
-              // ==========================================
-              // FALLBACK 3: SET_TIMEOUT (Eval)
-              // ==========================================
-              if (!window[flagName]) {
-                try {
-                  setTimeout(wrappedCode, 0);
-                } catch (err) {}
-              }
-            };
-            (document.head || document.documentElement).appendChild(s2);
-          } catch (e) {}
-
-          // ==========================================
-          // FALLBACK 4: GRACEFUL UI PROMPT (Chống CSP cứng)
-          // ==========================================
-          // Đợi 200ms để đảm bảo các cách trên đã báo lỗi xong
-          setTimeout(() => {
-            if (!window[flagName]) {
-              console.warn(
-                `[Injector] CSP blocks all automatic injection methods for "${scriptName}". Switching to Fallback 4 (UI Prompt).`,
-              );
-
-              const notifyId = "injector-csp-warning";
-              if (document.getElementById(notifyId)) return;
-
-              // Tạo UI thông báo bằng DOM API (Không bị CSP chặn)
-              const div = document.createElement("div");
-              div.id = notifyId;
-              div.style.cssText = `
-                position: fixed; top: 20px; right: 20px; width: 340px;
-                background: #1c2133; border: 1px solid #ff5a71; border-radius: 10px;
-                padding: 16px; box-shadow: 0 8px 30px rgba(0,0,0,0.6);
-                z-index: 2147483647; font-family: 'Segoe UI', Tahoma, sans-serif; 
-                color: #dce3f0;
-              `;
-
-              div.innerHTML = `
-                <div style="display:flex; justify-content:space-between; align-items:center; margin-bottom: 12px;">
-                  <strong style="color: #ff5a71; font-size: 14px; display:flex; align-items:center; gap:6px;">
-                    <span style="font-size:16px;">🛡️</span> CSP Blocked Script
-                  </strong>
-                  <span id="inj-close" style="cursor:pointer; color:#9ba8c4; font-size:16px; font-weight:bold;">✕</span>
-                </div>
-                <div style="font-size: 12.5px; line-height: 1.5; color: #9ba8c4; margin-bottom: 14px;">
-                  This website has very strict CSP, the browser blocks the extension from automatically running code.<br><br>
-                  To get the Session, you need to run the code manually through the Console.
-                </div>
-                <button id="inj-copy" style="width: 100%; padding: 10px; background: #ff5a71; color: #fff; border: none; border-radius: 6px; cursor: pointer; font-weight: bold; font-size: 13px; transition: background 0.2s;">
-                  ⎘ Copy Code & Open F12
-                </button>
-              `;
-
-              document.body.appendChild(div);
-
-              // Xử lý nút tắt
-              document.getElementById("inj-close").onclick = () => div.remove();
-
-              const btn = document.getElementById("inj-copy");
-              btn.onmouseover = () => {
-                if (btn.style.background === "rgb(255, 90, 113)")
-                  btn.style.background = "#e04a5e";
-              };
-              btn.onmouseout = () => {
-                if (btn.style.background === "rgb(224, 74, 94)")
-                  btn.style.background = "#ff5a71";
-              };
-
-              // Xử lý nút copy (Dùng execCommand để vượt qua giới hạn HTTPS/Clipboard API)
-              btn.onclick = () => {
-                const tempText = document.createElement("textarea");
-                tempText.value = scriptCode;
-                document.body.appendChild(tempText);
-                tempText.select();
-                try {
-                  document.execCommand("copy");
-                  btn.textContent =
-                    "✓ Copied! Please press F12 -> Console -> Paste (Ctrl+V)";
-                  btn.style.background = "#2dd4a0";
-                  setTimeout(() => div.remove(), 5500);
-                } catch (err) {
-                  btn.textContent = "❌ Copy error, please copy manually!";
-                }
-                tempText.remove();
-              };
-            } else {
-              delete window[flagName];
-            }
-          }, 200);
-        },
-        args: [code, scriptId],
-      });
-
-      this.addLog(
-        `Executed (or handled) in MAIN: ${scriptId}`,
-        "execute",
-        "success",
-      );
-      this.recordLastRun(scriptId, "success");
-      sendResponse({ success: true });
-    } catch (error) {
-      this.addLog(`Failed: ${scriptId}`, "execute", "error");
-      this.recordLastRun(scriptId, "error", error.message);
-      sendResponse({ error: error.message });
+    if (frame?.result?.blocked) {
+      await this.showBlockedNotice(tabId, script);
+      return { error: "This site's security policy blocked the script" };
     }
+    return frame?.result || { error: "The page did not answer" };
+  }
+
+  /** Tell the user, on the page, that the site refused the script. */
+  async showBlockedNotice(tabId, script) {
+    await chrome.scripting.executeScript({
+      target: { tabId },
+      args: [script.code, String(script.name)],
+      func: (code, name) => {
+        const id = "injector-csp-warning";
+        if (document.getElementById(id)) return;
+        const host = document.createElement("div");
+        host.id = id;
+        host.style.cssText = "all:initial;position:fixed;top:16px;right:16px;z-index:2147483647";
+        const root = host.attachShadow({ mode: "open" });
+        root.innerHTML = `
+          <style>
+            section { width: min(340px, calc(100vw - 32px)); box-sizing: border-box; padding: 16px;
+              background: #e4e4e1; color: #0d0d0d; border: 1.5px solid #0d0d0d; border-radius: 0; font: 14px/1.5 system-ui, sans-serif; }
+            strong { display: block; font-size: 15px; margin-bottom: 4px; }
+            p { margin: 0 0 12px; color: #4a4a47; }
+            div { display: flex; gap: 8px; }
+            button { font: 600 13px system-ui, sans-serif; padding: 9px 14px; border-radius: 0;
+              border: 1.5px solid #0d0d0d; background: transparent; color: #0d0d0d; cursor: pointer; }
+            button.main { background: #ff6b1a; }
+            button:focus-visible { outline: 2px solid #0d0d0d; outline-offset: 2px; }
+          </style>
+          <section role="alert">
+            <strong></strong>
+            <p>Its security policy blocks added scripts. Turn on “Allow User Scripts” in Injector → Settings,
+              or copy the code and paste it into the DevTools console.</p>
+            <div><button class="main" type="button">Copy code</button><button type="button">Close</button></div>
+          </section>`;
+        root.querySelector("strong").textContent = `This site blocked “${name}”`;
+        const [copy, close] = root.querySelectorAll("button");
+        close.addEventListener("click", () => host.remove());
+        copy.addEventListener("click", () => {
+          const box = document.createElement("textarea");
+          box.value = code;
+          root.appendChild(box);
+          box.select();
+          copy.textContent = document.execCommand("copy") ? "Copied" : "Copy failed";
+          box.remove();
+        });
+        (document.body || document.documentElement).appendChild(host);
+      },
+    });
   }
 
   /**
-   * Persist last-run metadata for a script so the popup can show
-   * a freshness indicator ("ran 5s ago ✓" or "errored ⚠").
-   *
-   * Stored as { [scriptId]: { at, status, error? } } in chrome.storage.local
-   * under key "lastRun". Capped at 200 entries to avoid unbounded growth.
+   * Persist last-run metadata so the popup can show when a script last ran and
+   * whether it worked. Stored under "lastRun" as { [scriptId]: { at, status,
+   * error? } }, capped at 200 entries.
    */
   async recordLastRun(scriptId, status, error) {
-    if (!scriptId) return;
     try {
-      const { lastRun } = await chrome.storage.local.get("lastRun");
-      const map = lastRun || {};
-      map[scriptId] = {
-        at: Date.now(),
-        status,
-        ...(error ? { error: String(error).slice(0, 200) } : {}),
-      };
-      const keys = Object.keys(map);
-      if (keys.length > 200) {
-        keys
-          .sort((a, b) => map[a].at - map[b].at)
-          .slice(0, keys.length - 200)
-          .forEach((k) => delete map[k]);
-      }
-      await chrome.storage.local.set({ lastRun: map });
+      await this.updateStorage("lastRun", (map) => {
+        map[scriptId] = {
+          at: Date.now(),
+          status,
+          ...(error ? { error: String(error).slice(0, 200) } : {}),
+        };
+        const keys = Object.keys(map);
+        if (keys.length > 200) {
+          keys
+            .sort((a, b) => map[a].at - map[b].at)
+            .slice(0, keys.length - 200)
+            .forEach((k) => delete map[k]);
+        }
+      });
     } catch (e) {
       console.warn("recordLastRun failed:", e);
     }
@@ -572,12 +582,9 @@ class BackgroundScriptManager {
    * @param {Function} sendResponse - Function to send confirmation
    */
   async saveHiddenSettings(hostname, settings, sendResponse) {
-    const { hiddenSettings } = await chrome.storage.local.get("hiddenSettings");
-    const currentSettings = hiddenSettings || {};
-
-    currentSettings[hostname] = settings;
-
-    await chrome.storage.local.set({ hiddenSettings: currentSettings });
+    await this.updateStorage("hiddenSettings", (all) => {
+      all[hostname] = settings;
+    });
     this.addLog(`Updated hidden elements for ${hostname}`, "save");
     sendResponse({ success: true });
   }
@@ -600,12 +607,9 @@ class BackgroundScriptManager {
    * @param {Function} sendResponse - Function to send confirmation
    */
   async saveAutoScrollSettings(hostname, settings, sendResponse) {
-    const { autoScrollSettings } = await chrome.storage.local.get("autoScrollSettings");
-    const currentSettings = autoScrollSettings || {};
-
-    currentSettings[hostname] = settings;
-
-    await chrome.storage.local.set({ autoScrollSettings: currentSettings });
+    await this.updateStorage("autoScrollSettings", (all) => {
+      all[hostname] = settings;
+    });
     this.addLog(`Updated auto scroll for ${hostname}`, "save");
     sendResponse({ success: true });
   }
@@ -621,7 +625,8 @@ class BackgroundScriptManager {
 
       const { userScripts } = await chrome.storage.local.get("userScripts");
       const script = userScripts?.[scriptId];
-      if (!script || script.enabled === false || script.executionContext !== "isolated") {
+      const mayRun = script && (script.enabled !== false || this.manualRuns.has(scriptId));
+      if (!mayRun || script.executionContext !== "isolated") {
         throw new Error("This script is not allowed to make network requests");
       }
 
@@ -666,17 +671,14 @@ class BackgroundScriptManager {
         }
       }
 
-      const controller = new AbortController();
-      const timeout = setTimeout(() => controller.abort(), 15_000);
       const response = await fetch(url, {
         method,
         headers,
         body,
         credentials: "omit",
         redirect: "error",
-        signal: controller.signal,
+        signal: AbortSignal.timeout(15_000),
       });
-      clearTimeout(timeout);
 
       const text = (await response.text()).slice(0, 64 * 1024);
       let data = text;
@@ -692,7 +694,7 @@ class BackgroundScriptManager {
       });
     } catch (error) {
       this.addLog(`Network request failed: ${scriptId}`, "network", "error");
-      sendResponse({ success: false, error: error.name === "AbortError" ? "Request timed out" : error.message });
+      sendResponse({ success: false, error: error.name === "TimeoutError" ? "Request timed out" : error.message });
     }
   }
 }

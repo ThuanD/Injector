@@ -1,0 +1,94 @@
+/* Injector design system. Used by the popup, the script manager and the site.
+   Three flat colours: grey is the web, ink is type, orange is Injector at work.
+   Square corners, no shadows, one typeface. */
+:root {
+  --paper: #e4e4e1;
+  --card: #f1f1ef;
+  --sunk: #d5d5d1;
+  --line: #b8b8b3;
+  --line-strong: #6c6c68;
+  --ink: #0d0d0d;
+  --ink-2: #474745;
+  --accent: #ff6b1a;
+  --danger: #a11d14;
+  --danger-soft: #f3d3cd;
+  --display: "Hanken Grotesk", system-ui, sans-serif;
+  --body: "Hanken Grotesk", system-ui, sans-serif;
+  --mono: "JetBrains Mono", ui-monospace, Consolas, monospace;
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 15px/1.5 var(--body); -webkit-font-smoothing: antialiased; }
+h1, h2, h3, h4, p, ul, ol, dl, dd, figure, fieldset { margin: 0; padding: 0; }
+fieldset { border: 0; min-width: 0; }
+button, input, select, textarea { font: inherit; color: inherit; }
+button { cursor: pointer; }
+code, pre, .code, .code-line { font-family: var(--mono); font-variant-ligatures: none; }
+code, pre { font-size: 0.88em; }
+:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+::selection { background: var(--accent); color: var(--ink); }
+
+.ic { width: 1.2em; height: 1.2em; flex: none; fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: square; stroke-linejoin: miter; }
+
+/* Buttons */
+.btn { display: inline-flex; align-items: center; justify-content: center; gap: 8px; min-height: 40px; padding: 8px 16px; border: 0; background: var(--sunk); color: var(--ink); font-weight: 600; line-height: 1.2; text-decoration: none; white-space: nowrap; transition: background-color 0.15s, transform 0.15s var(--ease); }
+.btn:hover { background: #cacac5; }
+.btn:active { transform: translateY(1px); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; }
+.btn.main { background: var(--ink); color: #fff; }
+.btn.main:hover { background: #333333; }
+.btn.quiet { background: transparent; }
+.btn.quiet:hover { background: var(--sunk); }
+.btn.danger { background: var(--danger-soft); color: var(--danger); }
+.btn.danger:hover { background: #eec2ba; }
+.btn.small { min-height: 32px; padding: 5px 12px; font-size: 14px; }
+.icon-btn { display: inline-grid; place-items: center; width: 34px; height: 34px; padding: 0; border: 0; background: transparent; color: var(--ink); }
+.icon-btn:hover, .icon-btn[aria-expanded="true"] { background: var(--sunk); }
+.icon-btn .ic { width: 18px; height: 18px; }
+
+/* Switch: the logo in small. On, the orange block sits in the frame. */
+.switch { appearance: none; flex: none; position: relative; width: 46px; height: 26px; margin: 0; border: 0; background: #85857f; cursor: pointer; transition: background-color 0.18s, border-color 0.18s; }
+.switch::after { content: ""; position: absolute; top: 4px; left: 4px; width: 19px; height: 18px; background: #fff; transition: transform 0.2s var(--ease), background-color 0.18s; }
+.switch:checked { background: var(--ink); }
+.switch:checked::after { transform: translateX(19px); background: var(--accent); }
+
+/* Segmented choice */
+.seg { display: flex; gap: 3px; padding: 3px; background: var(--sunk); }
+.seg button { flex: 1; min-height: 34px; padding: 4px 12px; border: 0; background: transparent; font-weight: 600; font-size: 14px; white-space: nowrap; }
+.seg button:not(.active):hover { background: rgba(13, 13, 13, 0.06); }
+.seg button.active, .seg button[aria-pressed="true"] { background: var(--ink); color: #fff; }
+
+/* Fields */
+.field { width: 100%; padding: 9px 12px; border: 1px solid var(--line-strong); background: var(--card); }
+.field::placeholder { color: #61615d; }
+.field:focus { outline: 2px solid var(--ink); outline-offset: 0; border-color: var(--ink); }
+textarea.field { resize: vertical; line-height: 1.5; }
+.field.code { font-family: var(--mono); font-size: 13px; }
+.search { position: relative; }
+.search .ic { position: absolute; left: 12px; top: 50%; translate: 0 -50%; color: var(--ink-2); pointer-events: none; }
+.search .field { padding-left: 38px; }
+
+/* Menu */
+.menu { position: fixed; z-index: 50; min-width: 168px; padding: 5px; border: 1px solid var(--ink); background: var(--card); }
+.menu button { display: flex; align-items: center; gap: 10px; width: 100%; padding: 8px 10px; border: 0; background: transparent; text-align: left; font-weight: 500; }
+.menu button:hover, .menu button:focus-visible { background: var(--sunk); outline: 0; }
+.menu button.danger { color: var(--danger); }
+
+/* Dialog */
+dialog { border: 0; background: var(--card); color: var(--ink); padding: 24px; }
+dialog::backdrop { background: rgba(13, 13, 13, 0.45); }
+dialog h2 { font: 600 21px/1.25 var(--display); letter-spacing: -0.01em; }
+.ask { width: min(400px, calc(100vw - 32px)); }
+.ask p { margin: 8px 0 20px; color: var(--ink-2); overflow-wrap: anywhere; }
+.ask-actions { display: flex; justify-content: flex-end; gap: 8px; }
+
+/* Toast */
+.toast { position: fixed; left: 50%; bottom: 20px; z-index: 60; max-width: calc(100vw - 32px); padding: 10px 16px; background: var(--ink); color: var(--paper); font-weight: 500; opacity: 0; translate: -50% 12px; pointer-events: none; transition: opacity 0.18s, translate 0.25s var(--ease); }
+.toast.show { opacity: 1; translate: -50% 0; }
+.toast.error { background: var(--danger); color: #fff; }
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; }
+}

@@ -28,6 +28,7 @@ jobs:
       run: |
         mkdir -p release/Injector-Extension
         cp -r Injector-Extension/* release/Injector-Extension/
+        cp LICENSE NOTICE release/Injector-Extension/
         
     - name: Create zip file
       run: |

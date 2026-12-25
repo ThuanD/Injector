@@ -1,920 +1,599 @@
+/** Script manager: list, editor, templates, guide and settings. */
 class OptionsManager {
   constructor() {
     this.scripts = {};
-    this.filtered = {};
-    this.currentFilter = 'all';
-    this.editId = null;
-    this.init();
+    this.lastRun = {};
+    this.filter = "all";
+    this.query = "";
+    InjectorUI.paintIcons();
+    document.getElementById("version").textContent = `Version ${chrome.runtime.getManifest().version}`;
+    this.setupNav();
+    this.setupList();
+    this.setupSettings();
+    this.drawTemplates();
+    this.setupAsk();
+    this.start();
   }
 
-  async init() {
-    this.setupNav();
-    this.setupSearch();
-    this.setupToolbar();
-    this.setupSettings();
-    this.setupGuide();
-    await this.loadScripts();
-    this.renderTemplates();
-    this.checkUrlParams();
+  $(id) {
+    return document.getElementById(id);
+  }
+
+  async start() {
+    const params = new URLSearchParams(location.search);
+    this.goTo(params.get("tab") || "scripts", false);
+    if (params.get("tab") === "ask") this.askAbout(params);
+    await this.load();
+    const edit = params.get("edit");
+    if (edit && this.scripts[edit]) this.openEditor({ id: edit });
+    else if (params.get("action") === "add") {
+      const site = (params.get("site") || "").replace(/^www\./, "");
+      this.openEditor({ values: { pattern: site ? `*.${site}` : "" } });
+    }
+    // A reload should not open the editor again.
+    if (params.has("edit") || params.has("action")) history.replaceState(null, "", location.pathname);
   }
 
   /* ── NAVIGATION ── */
   setupNav() {
-    document.querySelectorAll('.sidebar-item[data-page]').forEach(item => {
-      item.addEventListener('click', () => this.goTo(item.dataset.page));
+    document.querySelectorAll("nav [data-page]").forEach((b) => b.addEventListener("click", () => this.goTo(b.dataset.page)));
+    document.querySelectorAll("[data-go]").forEach((b) =>
+      b.addEventListener("click", () => (b.dataset.go === "new" ? this.openEditor() : this.goTo(b.dataset.go))),
+    );
+    this.$("topAddBtn").addEventListener("click", () => this.openEditor());
+  }
+
+  goTo(page, focus = true) {
+    if (!this.$(`page-${page}`)) page = "scripts";
+    document.querySelectorAll("nav [data-page]").forEach((b) => {
+      if (b.dataset.page === page) b.setAttribute("aria-current", "page");
+      else b.removeAttribute("aria-current");
     });
+    document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === `page-${page}`));
+    window.scrollTo(0, 0);
+    if (focus) this.$(`t-${page}`).focus();
   }
 
-  goTo(page) {
-    document.querySelectorAll('.sidebar-item').forEach(i => i.classList.toggle('active', i.dataset.page === page));
-    document.querySelectorAll('.page').forEach(p => p.classList.toggle('active', p.id === `page-${page}`));
-  }
-
-  /* ── TOOLBAR / SEARCH ── */
-  setupSearch() {
-    document.getElementById('searchInput').addEventListener('input', e => {
-      this.applyFilter(e.target.value, this.currentFilter);
+  /* ── SCRIPT LIST ── */
+  setupList() {
+    this.$("searchInput").addEventListener("input", (e) => {
+      this.query = e.target.value.trim().toLowerCase();
+      this.drawList();
     });
+    document.querySelectorAll(".filter-btn").forEach((b) =>
+      b.addEventListener("click", () => {
+        this.filter = b.dataset.filter;
+        this.drawList();
+      }),
+    );
   }
 
-  setupToolbar() {
-    document.getElementById('topAddBtn').addEventListener('click', () => this.openModal());
-    document.getElementById('exportBtn').addEventListener('click', () => this.exportScripts());
-    document.getElementById('importBtn').addEventListener('click', () => this.importScripts());
+  async load() {
+    const { userScripts, lastRun } = await chrome.storage.local.get(["userScripts", "lastRun"]);
+    this.scripts = userScripts || {};
+    this.lastRun = lastRun || {};
+    this.drawList();
+  }
 
-    document.querySelectorAll('.filter-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        document.querySelectorAll('.filter-btn').forEach(b => b.classList.remove('active'));
-        btn.classList.add('active');
-        this.currentFilter = btn.dataset.filter;
-        const q = document.getElementById('searchInput').value;
-        this.applyFilter(q, this.currentFilter);
-      });
+  drawList() {
+    const { esc, icon } = InjectorUI;
+    const all = Object.entries(this.scripts);
+    const isOn = (s) => s.enabled !== false;
+    const on = all.filter(([, s]) => isOn(s)).length;
+    this.$("n-all").textContent = all.length;
+    this.$("n-active").textContent = on;
+    this.$("n-disabled").textContent = all.length - on;
+    this.$("scriptTools").hidden = all.length === 0;
+    document.querySelectorAll(".filter-btn").forEach((b) =>
+      b.setAttribute("aria-pressed", String(b.dataset.filter === this.filter)),
+    );
+
+    const shown = all.filter(([id, s]) => {
+      if (this.filter === "active" && !isOn(s)) return false;
+      if (this.filter === "disabled" && isOn(s)) return false;
+      return `${s.name} ${s.pattern || id} ${s.description || ""}`.toLowerCase().includes(this.query);
     });
-  }
 
-  applyFilter(query, filter) {
-    const q = query.toLowerCase();
-    this.filtered = {};
-    Object.entries(this.scripts).forEach(([id, s]) => {
-      const matchSearch = !q ||
-        id.toLowerCase().includes(q) ||
-        s.name.toLowerCase().includes(q) ||
-        (s.description || '').toLowerCase().includes(q);
-
-      const matchFilter =
-        filter === 'all' ||
-        (filter === 'active' && s.enabled !== false) ||
-        (filter === 'disabled' && s.enabled === false);
-
-      if (matchSearch && matchFilter) this.filtered[id] = s;
-    });
-    this.renderGrid();
-  }
-
-  /* ── LOAD & RENDER ── */
-  async loadScripts() {
-    return new Promise(resolve => {
-      // Read directly from storage, bypassing background message to avoid race conditions
-      chrome.storage.local.get('userScripts', (result) => {
-        this.scripts = result.userScripts || {};
-        this.filtered = { ...this.scripts };
-        this.renderGrid();
-        this.updateStats();
-        resolve();
-      });
-    });
-  }
-
-  updateStats() {
-    const all    = Object.values(this.scripts);
-    const active = all.filter(s => s.enabled !== false).length;
-    const domains = new Set(Object.keys(this.scripts).map(p => {
-      try { return new URL(p.replace(/\*/g, 'x')).hostname; } catch { return p; }
-    })).size;
-
-    document.getElementById('st-total').textContent   = all.length;
-    document.getElementById('st-active').textContent  = active;
-    document.getElementById('st-domains').textContent = domains;
-    document.getElementById('sideCount').textContent  = all.length;
-    document.getElementById('statTotal').textContent  = all.length;
-    document.getElementById('statActive').textContent = active;
-    document.getElementById('statDisabled').textContent = all.length - active;
-  }
-
-  renderGrid() {
-    const grid   = document.getElementById('scriptsGrid');
-    const entries = Object.entries(this.filtered);
-
-    if (entries.length === 0) {
-      const noScriptsAtAll = Object.keys(this.scripts).length === 0;
-      grid.innerHTML = `
-        <div style="grid-column:1/-1">
-          <div class="empty-state">
-            <div class="empty-icon">${noScriptsAtAll ? '📭' : '🔍'}</div>
-            <div class="empty-title">${noScriptsAtAll ? 'No scripts yet' : 'No results'}</div>
-            <div class="empty-desc">${noScriptsAtAll
-              ? `Pick a template, write a script, or use the built-in tools — open the popup and switch to the
-                 <strong style="color:var(--text)">Hide</strong> or
-                 <strong style="color:var(--text)">Scroll</strong> tab for one-click solutions that need no script at all.`
-              : 'Try a different search query or filter.'
-            }</div>
-          </div>
-        </div>`;
-      return;
-    }
-
-    grid.innerHTML = '';
-    entries.forEach(([id, script], i) => {
-      const card = this.buildCard(id, script, i);
-      grid.appendChild(card);
-    });
-  }
-
-  buildCard(id, script, index) {
-    const enabled  = script.enabled !== false;
-    const created  = script.createdAt ? new Date(script.createdAt).toLocaleDateString() : '—';
-    const updated  = script.updatedAt ? new Date(script.updatedAt).toLocaleDateString() : '—';
-    const lines    = (script.code || '').split('\n').length;
-
-    const div = document.createElement('div');
-    div.className = `script-card${enabled ? '' : ' disabled-card'}`;
-    div.style.animationDelay = `${index * 35}ms`;
-
-    div.innerHTML = `
-      <div class="sc-top">
-        <div class="sc-dot ${enabled ? '' : 'off'}"></div>
-        <div class="sc-name" title="${this.esc(script.name)}">${this.esc(script.name)}</div>
-        <input type="checkbox" class="sc-toggle" ${enabled ? 'checked' : ''} title="${enabled ? 'Active' : 'Disabled'}">
-      </div>
-      <div class="sc-pattern" title="${this.esc(script.pattern || id)}">${this.esc(script.pattern || id)}</div>
-      <div class="sc-desc">${this.esc(script.description || 'No description')}</div>
-      <div class="sc-meta">
-        <span class="sc-tag">📅 ${created}</span>
-        <span class="sc-tag">📝 ${lines} lines</span>
-      </div>
-      <div class="sc-actions">
-        <button class="sc-btn edit-btn">✏ Edit</button>
-        <button class="sc-btn view-btn">👁 View</button>
-        <button class="sc-btn dup-btn">⧉ Dup</button>
-        <button class="sc-btn del del-btn">🗑</button>
-      </div>
-    `;
-
-    const toggle = div.querySelector('.sc-toggle');
-    toggle.addEventListener('change', () => this.toggleScript(id, toggle.checked, div));
-
-    div.querySelector('.edit-btn').addEventListener('click', () => this.openModal(id));
-    div.querySelector('.view-btn').addEventListener('click', () => this.viewCode(id));
-    div.querySelector('.dup-btn').addEventListener('click', () => this.duplicateScript(id));
-    div.querySelector('.del-btn').addEventListener('click', () => this.deleteScript(id));
-
-    return div;
-  }
-
-  /* ── TOGGLE ── */
-  toggleScript(id, enabled, cardEl) {
-    cardEl.classList.toggle('disabled-card', !enabled);
-    cardEl.querySelector('.sc-dot').classList.toggle('off', !enabled);
-
-    chrome.storage.local.get('userScripts', (result) => {
-      const all = result.userScripts || {};
-      if (all[id]) {
-        all[id].enabled = enabled;
-        chrome.storage.local.set({ userScripts: all }, () => {
-          this.scripts[id] = all[id];
-          this.updateStats();
-          this.toast(enabled ? `"${all[id].name}" enabled ✓` : 'Script disabled', enabled ? 'success' : '');
-        });
-      }
-    });
-  }
-
-  /* ── DUPLICATE ── */
-  duplicateScript(id) {
-    const src = this.scripts[id];
-    const newId = 'script_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
-
-    chrome.storage.local.get('userScripts', (result) => {
-      const all = result.userScripts || {};
-      all[newId] = { ...src, name: src.name + ' (copy)', createdAt: Date.now(), updatedAt: Date.now() };
-      chrome.storage.local.set({ userScripts: all }, () => {
-        this.loadScripts();
-        this.toast('Script duplicated ✓', 'success');
-      });
-    });
-  }
-
-  /* ── VIEW CODE ── */
-  viewCode(id) {
-    const s = this.scripts[id];
-    const overlay = this.makeOverlay();
-    overlay.querySelector('.modal').innerHTML = `
-      <div class="modal-header">
-        <div class="modal-title">👁 ${this.esc(s.name)}</div>
-        <button class="modal-close close-btn">✕</button>
-      </div>
-      <div style="font-size:11.5px;color:var(--muted);margin-bottom:10px;font-family:'JetBrains Mono',monospace">${this.esc(s.pattern || id)}</div>
-      <pre class="code-view">${this.esc(s.code || '')}</pre>
-      <div class="modal-actions">
-        <button class="modal-btn cancel copy-code-btn">⎘ Copy Code</button>
-        <button class="modal-btn save edit-from-view-btn">✏ Edit</button>
-      </div>
-    `;
-    overlay.querySelector('.close-btn').addEventListener('click', () => overlay.remove());
-    overlay.querySelector('.copy-code-btn').addEventListener('click', () => {
-      navigator.clipboard.writeText(s.code || '').then(() => this.toast('Code copied!', 'success'));
-    });
-    overlay.querySelector('.edit-from-view-btn').addEventListener('click', () => {
-      overlay.remove();
-      this.openModal(id);
-    });
-    overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
-    document.body.appendChild(overlay);
-  }
-
-  /* ── MODAL (Add/Edit) ── */
-  openModal(editId = null) {
-    this.editId = editId;
-    const s = editId ? this.scripts[editId] : null;
-
-    const overlay = this.makeOverlay();
-    overlay.querySelector('.modal').innerHTML = `
-      <div class="modal-header">
-        <div class="modal-title">${editId ? 'Edit Script' : 'New Script'}</div>
-        <button class="modal-close close-btn">✕</button>
-      </div>
-      <div class="form-grid">
-        <div class="form-group">
-          <label class="form-label">Script Name <span class="req">*</span></label>
-          <input type="text" id="f-name" class="form-input" placeholder="My Awesome Script" value="${this.esc(s?.name || '')}">
-        </div>
-        <div class="form-group">
-          <label class="form-label">URL Pattern <span class="req">*</span></label>
-          <input type="text" id="f-pattern" class="form-input" placeholder="*.example.com" value="${this.esc(s?.pattern || '')}">
-        </div>
-        <div class="form-group full">
-          <div class="pattern-hint">
-            <strong style="color:var(--text)">Pattern examples:</strong>
-            &nbsp;
-            <code>*</code> all sites &nbsp;·&nbsp;
-            <code>*.example.com</code> subdomains &nbsp;·&nbsp;
-            <code>https://example.com/*</code> path &nbsp;·&nbsp;
-            <code>example.com/blog/*</code> sub-path
-          </div>
-        </div>
-        <div class="form-group full">
-          <label class="form-label">Description</label>
-          <textarea id="f-desc" class="form-textarea" rows="2" placeholder="What does this script do?">${this.esc(s?.description || '')}</textarea>
-        </div>
-        <div class="form-group">
-          <label class="form-label">Execution context</label>
-          <select id="f-context" class="form-input">
-            <option value="main" ${s?.executionContext !== 'isolated' ? 'selected' : ''}>Main world (default)</option>
-            <option value="isolated" ${s?.executionContext === 'isolated' ? 'selected' : ''}>Isolated world (Injector API)</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label class="form-label">Approved API endpoints</label>
-          <textarea id="f-endpoints" class="form-textarea" rows="2" placeholder="https://api.example.com">${this.esc((s?.networkPermissions || []).join('\n'))}</textarea>
-        </div>
-        <div class="form-group full">
-          <div class="pattern-hint">Isolated scripts can call <code>Injector.request({ url, method, headers, body })</code> for approved APIs and webhooks. Add one endpoint origin per line; the response includes <code>ok</code>, <code>status</code>, <code>headers</code>, and <code>data</code>.</div>
-        </div>
-        <div class="form-group full">
-          <label class="form-label">JavaScript Code <span class="req">*</span></label>
-          <div class="code-warning">
-            <div class="code-warning-icon">⚠️</div>
-            <div class="code-warning-text">
-              <strong>Only paste code from trusted sources.</strong>
-              This script can access page content and JavaScript-accessible browser storage on matching sites.
-              Not sure what this code does? <a href="#" onclick="document.querySelector('[data-page=\'guide\']').click();return false">Read guide</a>
-            </div>
-          </div>
-          <textarea id="f-code" class="form-textarea code" placeholder="// Your JavaScript code here…">${this.esc(s?.code || '')}</textarea>
-        </div>
-        <div class="form-group">
-          <label class="checkbox-label">
-            <input type="checkbox" id="f-enabled" ${s?.enabled === true ? 'checked' : ''}>
-            <span class="checkmark"></span>
-            Enable this script (run automatically on matching pages)
-          </label>
-        </div>
-        <div class="form-group">
-          <label class="confirm-row" id="secConfirmRow">
-            <input type="checkbox" id="secConfirm">
-            <span class="confirm-row-label">I understand this script will run on the specified website and <strong>I trust this code is safe</strong></span>
-          </label>
-        </div>
-      </div>
-      <div class="modal-actions">
-        <button class="modal-btn cancel close-btn">Cancel</button>
-        <button class="modal-btn save save-btn">${editId ? 'Update script' : 'Add script'}</button>
-      </div>
-    `;
-
-    overlay.querySelectorAll('.close-btn').forEach(b => b.addEventListener('click', () => overlay.remove()));
-    overlay.querySelector('.save-btn').addEventListener('click', () => this.saveScript(overlay));
-    overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
-    document.body.appendChild(overlay);
-    overlay.querySelector('#f-name').focus();
-  }
-
-  openModalWithTemplate(tpl) {
-    this.editId = null;
-    const overlay = this.makeOverlay();
-    overlay.dataset.destinationAfterSave = 'scripts';
-    overlay.querySelector('.modal').innerHTML = `
-      <div class="modal-header">
-        <div class="modal-title">Add from Template</div>
-        <button class="modal-close close-btn">✕</button>
-      </div>
-      <div style="font-size:12px;color:var(--muted);margin-bottom:18px;padding:8px 12px;background:rgba(61,214,245,.06);border:1px solid rgba(61,214,245,.15);border-radius:7px">
-        Template: <strong style="color:var(--accent)">${this.esc(tpl.name)}</strong>
-      </div>
-      <div class="form-grid">
-        <div class="form-group">
-          <label class="form-label">Script Name <span class="req">*</span></label>
-          <input type="text" id="f-name" class="form-input" placeholder="My Script" value="${this.esc(tpl.name)}">
-        </div>
-        <div class="form-group">
-          <label class="form-label">URL Pattern <span class="req">*</span></label>
-          <input type="text" id="f-pattern" class="form-input" placeholder="*.example.com">
-        </div>
-        <div class="form-group full">
-          <div class="pattern-hint">
-            <strong style="color:var(--text)">Pattern examples:</strong>
-            &nbsp;
-            <code>*</code> all sites &nbsp;·&nbsp;
-            <code>*.example.com</code> subdomains &nbsp;·&nbsp;
-            <code>https://example.com/*</code> path &nbsp;·&nbsp;
-            <code>example.com/blog/*</code> sub-path
-          </div>
-        </div>
-        <div class="form-group full">
-          <label class="form-label">Description</label>
-          <textarea id="f-desc" class="form-textarea" rows="2" placeholder="What does this script do?">${this.esc(tpl.description)}</textarea>
-        </div>
-        <div class="form-group">
-          <label class="form-label">Execution context</label>
-          <select id="f-context" class="form-input">
-            <option value="main" ${tpl.executionContext !== 'isolated' ? 'selected' : ''}>Main world (default)</option>
-            <option value="isolated" ${tpl.executionContext === 'isolated' ? 'selected' : ''}>Isolated world (Injector API)</option>
-          </select>
-        </div>
-        <div class="form-group">
-          <label class="form-label">Approved API endpoints</label>
-          <textarea id="f-endpoints" class="form-textarea" rows="2" placeholder="https://api.example.com">${this.esc((tpl.networkPermissions || []).join('\n'))}</textarea>
-        </div>
-        <div class="form-group full">
-          <div class="pattern-hint">Isolated scripts can call <code>Injector.request({ url, method, headers, body })</code> for approved APIs and webhooks. Add one endpoint origin per line; the response includes <code>ok</code>, <code>status</code>, <code>headers</code>, and <code>data</code>.</div>
-        </div>
-        <div class="form-group full">
-          <label class="form-label">JavaScript Code <span class="req">*</span></label>
-          <div class="code-warning">
-            <div class="code-warning-icon">⚠️</div>
-            <div class="code-warning-text">
-              <strong>Only paste code from trusted sources.</strong>
-              This script can access page content and JavaScript-accessible browser storage on matching sites.
-              Not sure what this code does? <a href="#" onclick="document.querySelector('[data-page=\'guide\']').click();return false">Read guide</a>
-            </div>
-          </div>
-          <textarea id="f-code" class="form-textarea code" placeholder="// Your JavaScript code here…">${this.esc(tpl.code)}</textarea>
-        </div>
-        <div class="form-group">
-          <label class="checkbox-label">
-            <input type="checkbox" id="f-enabled">
-            <span class="checkmark"></span>
-            Enable this script (run automatically on matching pages)
-          </label>
-        </div>
-        <div class="form-group">
-          <label class="confirm-row" id="secConfirmRow">
-            <input type="checkbox" id="secConfirm">
-            <span class="confirm-row-label">I understand this script will run on the specified website and <strong>I trust this code is safe</strong>${tpl.verified
-              ? ' <span style="color:var(--success);font-size:11px">(✓ verified — individually tested)</span>'
-              : ' <span style="color:var(--warn);font-size:11px">(curated, but not individually QA-tested — read the code first)</span>'}</span>
-          </label>
-        </div>
-      </div>
-      <div class="modal-actions">
-        <button class="modal-btn cancel close-btn">Cancel</button>
-        <button class="modal-btn save save-btn">Add script</button>
-      </div>
-    `;
-    overlay.querySelectorAll('.close-btn').forEach(b => b.addEventListener('click', () => overlay.remove()));
-    overlay.querySelector('.save-btn').addEventListener('click', () => this.saveScript(overlay));
-    overlay.addEventListener('click', e => { if (e.target === overlay) overlay.remove(); });
-    document.body.appendChild(overlay);
-    overlay.querySelector('#f-pattern').focus();
-  }
-
-  async saveScript(overlay) {
-    const name    = overlay.querySelector('#f-name').value.trim();
-    const pattern = overlay.querySelector('#f-pattern').value.trim();
-    const desc    = overlay.querySelector('#f-desc').value.trim();
-    const code    = overlay.querySelector('#f-code').value.trim();
-    const enabled = overlay.querySelector('#f-enabled').checked;
-    const executionContext = overlay.querySelector('#f-context').value;
-    const endpointLines = overlay.querySelector('#f-endpoints').value.split('\n').map(value => value.trim()).filter(Boolean);
-    let networkPermissions;
-
-    if (!name || !pattern || !code) {
-      this.toast('Please fill in Name, Pattern and Code', 'error');
-      return;
-    }
-
-    const confirmEl = overlay.querySelector('#secConfirm');
-    if (confirmEl && !confirmEl.checked) {
-      // Shake the confirm row to draw attention
-      const row = overlay.querySelector('#secConfirmRow');
-      if (row) {
-        row.style.transition = 'transform .1s';
-        [0,1,2,3].reduce((p, i) => p.then(() => new Promise(r => {
-          setTimeout(() => { row.style.transform = i % 2 === 0 ? 'translateX(6px)' : 'translateX(-6px)'; r(); }, i * 80);
-        })), Promise.resolve()).then(() => { row.style.transform = ''; });
-        row.style.borderColor = 'rgba(255,90,113,.5)';
-        setTimeout(() => { row.style.borderColor = ''; }, 1500);
-      }
-      this.toast('⚠️ Please confirm that you trust this code before saving', 'error');
-      return;
-    }
-
-    try {
-      networkPermissions = [...new Set(endpointLines.map((value) => {
-        const endpoint = new URL(value);
-        if (!/^https?:$/.test(endpoint.protocol) || endpoint.origin !== value.replace(/\/$/, '')) {
-          throw new Error('use an HTTP(S) origin such as https://api.example.com');
-        }
-        return endpoint.origin;
-      }))];
-    } catch (error) {
-      this.toast('Invalid approved endpoint: ' + error.message, 'error');
-      return;
-    }
-
-    if (networkPermissions.length && executionContext !== 'isolated') {
-      this.toast('API endpoints require the Isolated world context', 'error');
-      return;
-    }
-
-    const scriptData = { name, description: desc, code, pattern, enabled, executionContext, networkPermissions };
-    const oldId = this.editId;
-
-    const saveBtn = overlay.querySelector('.save-btn');
-    if (saveBtn) { saveBtn.disabled = true; saveBtn.textContent = 'Saving…'; }
-
-    // Directly write into storage, bypassing background to avoid race conditions
-    chrome.storage.local.get('userScripts', async (result) => {
-      const all = result.userScripts || {};
-
-      // Create a new unique ID for a new script
-      let scriptId;
-      if (oldId) {
-        // Edit mode: keep the old ID
-        scriptId = oldId;
-        
-        // If the pattern is changed (rename), remove the old key
-        if (oldId !== pattern) {
-          delete all[oldId];
-        }
-      } else {
-        // Add mode: create a new unique ID
-        scriptId = 'script_' + Date.now() + '_' + Math.random().toString(36).substr(2, 9);
-      }
-
-      all[scriptId] = {
-        ...scriptData,
-        createdAt: all[scriptId]?.createdAt || Date.now(),
-        updatedAt: Date.now(),
+    const list = this.$("scriptsGrid");
+    list.replaceChildren();
+    if (!shown.length) {
+      const li = document.createElement("li");
+      li.className = "empty";
+      li.innerHTML = all.length
+        ? `<h2>Nothing matches</h2><p>Try another word or show all scripts.</p><div><button class="btn" type="button" data-do="reset">Show all</button></div>`
+        : `${InjectorUI.picture("localStorageRestore")}<h2>Add your first script</h2>
+           <p>Take a ready-made template, or write your own. To hide ads or auto-scroll, just click the Injector icon on any website.</p>
+           <div><button class="btn main" type="button" data-do="templates">Browse templates</button><button class="btn" type="button" data-do="new">Write a script</button></div>`;
+      const act = {
+        reset: () => {
+          this.filter = "all";
+          this.query = this.$("searchInput").value = "";
+          this.drawList();
+        },
+        templates: () => this.goTo("templates"),
+        new: () => this.openEditor(),
       };
+      li.querySelectorAll("[data-do]").forEach((b) => b.addEventListener("click", act[b.dataset.do]));
+      list.appendChild(li);
+      return;
+    }
 
-      chrome.storage.local.set({ userScripts: all }, async () => {
-        if (chrome.runtime.lastError) {
-          if (saveBtn) { saveBtn.disabled = false; saveBtn.textContent = oldId ? '💾 Update' : '＋ Add Script'; }
-          this.toast('Save failed: ' + chrome.runtime.lastError.message, 'error');
-          return;
-        }
-        await this.loadScripts();
-        overlay.remove();
-        if (overlay.dataset.destinationAfterSave) this.goTo(overlay.dataset.destinationAfterSave);
-        this.toast(`"${name}" ${oldId ? 'updated' : 'added'} ✓`, 'success');
+    shown.forEach(([id, s]) => {
+      const run = this.lastRun[id];
+      const failed = run?.status === "error";
+      const day = (t) => new Date(t).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" });
+      const when = failed ? `Last run failed: ${run.error || "unknown error"}` : run ? `Last ran ${day(run.at)}` : "Not run yet";
+      const li = document.createElement("li");
+      li.className = `row${isOn(s) ? "" : " is-off"}`;
+      li.innerHTML = `
+        <input type="checkbox" class="switch" aria-label="Run ${esc(s.name)} automatically" ${isOn(s) ? "checked" : ""}>
+        <div><div class="row-name">${esc(s.name)}</div>${s.description ? `<div class="row-desc">${esc(s.description)}</div>` : ""}</div>
+        <div class="row-where"><code title="${esc(s.pattern || id)}">${esc(s.pattern || id)}</code><span class="${failed ? "error" : ""}">${esc(when)}</span></div>
+        <div class="row-do"><button class="btn small edit-btn" type="button">Edit</button>
+          <button class="icon-btn more" type="button" title="More" aria-label="More for ${esc(s.name)}" aria-haspopup="menu" aria-expanded="false">${icon("more")}</button></div>`;
+      li.querySelector(".switch").addEventListener("change", async (e) => {
+        const res = await InjectorUI.send({ action: "toggleScript", scriptId: id, enabled: e.target.checked });
+        if (res.error) InjectorUI.toast(res.error, "error");
       });
+      li.querySelector(".edit-btn").addEventListener("click", () => this.openEditor({ id }));
+      const more = li.querySelector(".more");
+      more.addEventListener("click", () =>
+        InjectorUI.menu(more, [
+          { label: "Edit", icon: "edit", run: () => this.openEditor({ id }) },
+          { label: "View code", icon: "eye", run: () => this.viewCode(s.name, s.code) },
+          { label: "Duplicate", icon: "copy", run: () => this.duplicate(id) },
+          { label: "Delete", icon: "trash", danger: true, run: () => this.remove(id) },
+        ]),
+      );
+      list.appendChild(li);
     });
   }
 
-  deleteScript(id) {
-    const name = this.scripts[id]?.name || id;
-    if (!confirm(`Delete "${name}"?\n\nThis cannot be undone.`)) return;
-
-    chrome.storage.local.get('userScripts', (result) => {
-      const all = result.userScripts || {};
-      delete all[id];
-      chrome.storage.local.set({ userScripts: all }, () => {
-        this.loadScripts();
-        this.toast(`"${name}" deleted`, 'warn');
-      });
+  async duplicate(id) {
+    const { createdAt, ...copy } = this.scripts[id];
+    const pattern = copy.pattern || id;
+    // The copy starts switched off, otherwise the same job would run twice.
+    const res = await InjectorUI.send({
+      action: "saveScript",
+      scriptData: { ...copy, pattern, name: `${copy.name} (copy)`, enabled: false },
     });
+    InjectorUI.toast(res.error || "Duplicated. The copy is off.", res.error ? "error" : "");
+  }
+
+  async remove(id) {
+    const yes = await InjectorUI.ask({
+      title: "Delete this script?",
+      text: `“${this.scripts[id].name}” will be gone for good. Export a backup first if you might need it.`,
+      yes: "Delete",
+      danger: true,
+    });
+    if (!yes) return;
+    const res = await InjectorUI.send({ action: "deleteScript", scriptId: id });
+    InjectorUI.toast(res.error || "Deleted", res.error ? "error" : "");
+  }
+
+  /* ── CODE VIEWER ── */
+  viewCode(name, code, onUse) {
+    const box = document.createElement("dialog");
+    box.className = "editor viewer";
+    box.innerHTML = `<form method="dialog">
+      <div class="editor-head"><h2>${InjectorUI.esc(name)}</h2><button class="icon-btn" value="close" aria-label="Close">${InjectorUI.icon("close")}</button></div>
+      <pre tabindex="0"></pre>
+      <div class="editor-foot"><div><button class="btn" type="button" data-copy>${InjectorUI.icon("copy")}Copy</button>${onUse ? '<button class="btn main" value="use">Use template</button>' : ""}</div></div></form>`;
+    box.querySelector("pre").textContent = code || "";
+    box.querySelector("[data-copy]").addEventListener("click", () => this.copy(code || ""));
+    box.addEventListener("close", () => {
+      box.remove();
+      if (box.returnValue === "use") onUse();
+    });
+    document.body.appendChild(box);
+    box.showModal();
+  }
+
+  copy(text) {
+    return navigator.clipboard.writeText(text).then(
+      () => InjectorUI.toast("Copied"),
+      () => InjectorUI.toast("Chrome did not allow copying", "error"),
+    );
+  }
+
+  /* ── EDITOR ── one form for new, edit and template ── */
+  openEditor({ id = null, values = {}, template = null, fromAnswer = false } = {}) {
+    const { esc, icon } = InjectorUI;
+    const saved = id ? this.scripts[id] : null;
+    const v = { pattern: "", name: "", description: "", code: "", ...template, ...values, ...saved };
+    if (id) v.pattern = saved.pattern || id;
+    const isolated = v.executionContext === "isolated";
+    const title = id ? "Edit script" : template ? "New script from template" : fromAnswer ? "New script from your AI" : "New script";
+
+    const box = document.createElement("dialog");
+    box.className = "editor";
+    box.innerHTML = `<form novalidate>
+      <div class="editor-head"><h2>${title}</h2><button class="icon-btn" type="button" data-cancel aria-label="Close">${icon("close")}</button></div>
+      <div class="editor-body">
+        <section>
+          <h3>Where it runs</h3>
+          <label class="lab" for="f-pattern">Website address</label>
+          <input class="field code-line" id="f-pattern" value="${esc(v.pattern)}" placeholder="*.example.com" spellcheck="false" autocomplete="off" aria-describedby="patternHint">
+          <p class="hint" id="patternHint"></p>
+          <div class="try"><input class="field" id="f-try" type="url" placeholder="Paste a page address to check it" aria-label="Page address to check" spellcheck="false" autocomplete="off"><output class="verdict" id="verdict" for="f-try f-pattern">Not checked</output></div>
+        </section>
+        <section class="stack">
+          <h3 style="margin:0">What it does</h3>
+          <div><label class="lab" for="f-name">Name</label><input class="field" id="f-name" value="${esc(v.name)}" placeholder="Hide the sidebar" autocomplete="off"></div>
+          <div><label class="lab" for="f-code">JavaScript</label><textarea class="field code" id="f-code" spellcheck="false" placeholder="document.querySelector('.sidebar').remove();">${esc(v.code)}</textarea></div>
+          <div><label class="lab" for="f-desc">Note to yourself (optional)</label><textarea class="field" id="f-desc" rows="2">${esc(v.description)}</textarea></div>
+        </section>
+        <details ${isolated ? "open" : ""}>
+          <summary>Advanced: calling an API</summary>
+          <div class="two">
+            <div><label class="lab" for="f-context">Runs in</label><select class="field" id="f-context">
+              <option value="main">The page (default)</option><option value="isolated" ${isolated ? "selected" : ""}>Isolated world, with Injector.request</option></select></div>
+            <div><label class="lab" for="f-endpoints">Addresses it may contact, one per line</label><textarea class="field code-line" id="f-endpoints" rows="2" spellcheck="false" placeholder="https://api.example.com">${esc((v.networkPermissions || []).join("\n"))}</textarea></div>
+          </div>
+          <p class="hint" id="apiHint">Isolated scripts can still change the page. They can also call <code>Injector.request({ url, method, headers, body })</code> for the addresses you list.</p>
+        </details>
+        <label class="check"><input type="checkbox" id="secConfirm"><span>I trust this code. It can read and change everything on the pages above.${template && !template.verified ? " This template has not been tested one by one, so read it first." : ""}</span></label>
+      </div>
+      <div class="editor-foot">
+        <label class="check"><input type="checkbox" class="switch" id="f-enabled" ${(id && saved.enabled !== false) ? "checked" : ""}><span>Run automatically</span></label>
+        <div><button class="btn quiet" type="button" data-cancel>Cancel</button><button class="btn main save-btn" type="submit">${id ? "Save changes" : "Add script"}</button></div>
+      </div></form>`;
+
+    const f = (name) => box.querySelector(`#${name}`);
+    const read = () => ({
+      name: f("f-name").value.trim(),
+      pattern: f("f-pattern").value.trim(),
+      description: f("f-desc").value.trim(),
+      code: f("f-code").value.trim(),
+      enabled: f("f-enabled").checked,
+      executionContext: f("f-context").value,
+      endpoints: f("f-endpoints").value,
+    });
+
+    const checkPattern = () => {
+      const { pattern } = read();
+      f("patternHint").textContent = InjectorMatch.describe(pattern);
+      let url = f("f-try").value.trim();
+      if (url && !/^[a-z]+:\/\//i.test(url)) url = "https://" + url;
+      const hit = url && pattern && InjectorMatch.matches(url, pattern);
+      f("verdict").textContent = !url || !pattern ? "Not checked" : hit ? "Runs here" : "Does not run";
+      f("verdict").classList.toggle("yes", Boolean(hit));
+    };
+    f("f-pattern").addEventListener("input", checkPattern);
+    f("f-try").addEventListener("input", checkPattern);
+    checkPattern();
+
+    const apiText = f("apiHint").innerHTML;
+    const hintApi = () => {
+      const missing = f("f-context").value === "isolated" && !this.userScripts;
+      f("apiHint").classList.toggle("error", missing);
+      if (missing) f("apiHint").textContent = "This will not run yet: turn on “Allow User Scripts” in Settings first.";
+      else f("apiHint").innerHTML = apiText;
+    };
+    f("f-context").addEventListener("change", hintApi);
+    hintApi();
+
+    // Closing by accident must not throw away code.
+    const initial = JSON.stringify(read());
+    const leave = async () => {
+      // A pasted answer is still on the Ask AI page, so leaving loses nothing.
+      const dirty = JSON.stringify(read()) !== initial;
+      if (dirty && !(await InjectorUI.ask({ title: "Discard your changes?", text: "What you typed here will be lost.", yes: "Discard", danger: true }))) return;
+      box.close();
+    };
+    box.addEventListener("cancel", (e) => {
+      e.preventDefault();
+      leave();
+    });
+    box.querySelectorAll("[data-cancel]").forEach((b) => b.addEventListener("click", leave));
+    box.addEventListener("close", () => box.remove());
+    // Tab indents inside the code field; Escape then Tab still leaves it.
+    f("f-code").addEventListener("keydown", (e) => {
+      if (e.key !== "Tab" || e.shiftKey || !e.target.value) return;
+      e.preventDefault();
+      e.target.setRangeText("  ", e.target.selectionStart, e.target.selectionEnd, "end");
+    });
+    box.querySelector("form").addEventListener("submit", (e) => {
+      e.preventDefault();
+      this.save(box, f, id, read());
+    });
+
+    document.body.appendChild(box);
+    box.showModal();
+    f(v.pattern ? (v.name ? "f-code" : "f-name") : "f-pattern").focus();
+  }
+
+  async save(box, f, id, data) {
+    const fail = (field, message) => {
+      box.querySelectorAll(".wrong").forEach((el) => el.classList.remove("wrong"));
+      const el = f(field);
+      el.classList.add("wrong");
+      if (el.closest("details")) el.closest("details").open = true;
+      el.focus();
+      InjectorUI.toast(message, "error");
+    };
+    if (!data.pattern) return fail("f-pattern", "Say which website it should run on");
+    if (!data.name) return fail("f-name", "Give the script a name");
+    if (!data.code) return fail("f-code", "Add some JavaScript");
+
+    const { endpoints, ...script } = data;
+    const origins = new Set();
+    for (const line of endpoints.split("\n").map((l) => l.trim()).filter(Boolean)) {
+      let url;
+      try {
+        url = new URL(line);
+      } catch {}
+      if (!url || !/^https?:$/.test(url.protocol) || url.origin !== line.replace(/\/$/, "")) {
+        return fail("f-endpoints", `Use only the start of the address, like https://api.example.com. Check: ${line}`);
+      }
+      origins.add(url.origin);
+    }
+    if (origins.size && script.executionContext !== "isolated") {
+      return fail("f-context", "Choose the isolated world to contact an API");
+    }
+    if (!f("secConfirm").checked) return fail("secConfirm", "Confirm that you trust this code");
+
+    const button = box.querySelector(".save-btn");
+    button.disabled = true;
+    const res = await InjectorUI.send({
+      action: "saveScript",
+      scriptId: id || "",
+      scriptData: { ...script, networkPermissions: [...origins] },
+    });
+    button.disabled = false;
+    if (res.error) return InjectorUI.toast(`Could not save: ${res.error}`, "error");
+    box.close();
+    this.goTo("scripts", false);
+    InjectorUI.toast(script.enabled ? "Saved. Reload the website to see it." : "Saved. It is off: switch it on, or press Run in the popup.");
   }
 
   /* ── TEMPLATES ── */
-  renderTemplates() {
-    this._tplCategory = 'all';
-    this._tplQuery    = '';
-
-    // Build category list from templates
-    const categories = ['all', ...new Set(
-      Object.values(SCRIPT_TEMPLATES).map(t => t.category)
-    )];
-
-    // Render chips
-    const chipsEl = document.getElementById('tplCategoryChips');
-    chipsEl.innerHTML = '';
-    categories.forEach(cat => {
-      const chip = document.createElement('button');
-      chip.className = 'tpl-chip' + (cat === 'all' ? ' tpl-chip-all active' : '');
-      chip.textContent = cat === 'all' ? '✦ All' : cat;
-      chip.addEventListener('click', () => {
-        this._tplCategory = cat;
-        chipsEl.querySelectorAll('.tpl-chip').forEach(c => c.classList.remove('active'));
-        chip.classList.add('active');
-        this._renderTplGrid();
-      });
-      chipsEl.appendChild(chip);
+  drawTemplates() {
+    const list = this.$("templatesGrid");
+    Object.entries(SCRIPT_TEMPLATES).forEach(([key, tpl]) => {
+      const li = document.createElement("li");
+      li.className = "template";
+      li.innerHTML = `<div class="template-pic">${InjectorUI.picture(key)}</div><h2>${InjectorUI.esc(tpl.name)}</h2><p>${InjectorUI.esc(tpl.description)}</p>
+        <div><button class="btn small use-tpl" type="button">Use template</button><button class="btn small quiet preview-tpl" type="button">View code</button></div>`;
+      const use = () => this.openEditor({ template: tpl, values: key === "douyinVideoSaver" ? { pattern: "*.douyin.com" } : {} });
+      li.querySelector(".use-tpl").addEventListener("click", use);
+      li.querySelector(".preview-tpl").addEventListener("click", () => this.viewCode(tpl.name, tpl.code, use));
+      list.appendChild(li);
     });
-
-    // Search input
-    const searchEl = document.getElementById('tplSearch');
-    const clearBtn = document.getElementById('tplClearSearch');
-
-    searchEl.addEventListener('input', () => {
-      this._tplQuery = searchEl.value.trim().toLowerCase();
-      clearBtn.style.display = this._tplQuery ? 'flex' : 'none';
-      this._renderTplGrid();
-    });
-
-    clearBtn.addEventListener('click', () => {
-      searchEl.value    = '';
-      this._tplQuery    = '';
-      clearBtn.style.display = 'none';
-      searchEl.focus();
-      this._renderTplGrid();
-    });
-
-    // Initial render
-    this._renderTplGrid();
   }
 
-  _renderTplGrid() {
-    const grid      = document.getElementById('templatesGrid');
-    const countEl   = document.getElementById('tplResultCount');
-    const q         = this._tplQuery || '';
-    const cat       = this._tplCategory || 'all';
+  /* ── ASK AI ── */
+  setupAsk() {
+    this.ask = { parts: [], page: null, url: "", title: "" };
+    const draw = () => this.drawPrompt();
+    ["wish", "askPattern"].forEach((id) => this.$(id).addEventListener("input", draw));
+    this.$("askApi").addEventListener("change", draw);
+    this.$("askForm").addEventListener("submit", (e) => e.preventDefault());
 
-    const allEntries = Object.entries(SCRIPT_TEMPLATES);
-
-    const filtered = allEntries.filter(([, tpl]) => {
-      const matchCat = cat === 'all' || tpl.category === cat;
-      const matchQ   = !q ||
-        tpl.name.toLowerCase().includes(q) ||
-        tpl.description.toLowerCase().includes(q) ||
-        tpl.category.toLowerCase().includes(q);
-      return matchCat && matchQ;
+    InjectorPrompt.IDEAS.forEach((idea) => {
+      const b = document.createElement("button");
+      b.type = "button";
+      b.textContent = idea;
+      b.addEventListener("click", () => {
+        this.$("wish").value = idea;
+        this.$("wish").focus();
+        draw();
+      });
+      this.$("ideas").appendChild(b);
     });
 
-    // Result count
-    if (q || cat !== 'all') {
-      countEl.textContent = filtered.length === 0
-        ? 'No templates found'
-        : `${filtered.length} / ${allEntries.length} templates`;
-    } else {
-      countEl.textContent = `${allEntries.length} templates`;
-    }
-
-    // Render cards
-    grid.innerHTML = '';
-
-    if (filtered.length === 0) {
-      grid.innerHTML = `
-        <div style="grid-column:1/-1">
-          <div class="empty-state">
-            <div class="empty-icon">🔍</div>
-            <div class="empty-title">Not found</div>
-            <div class="empty-desc">Try different keywords or select another category.</div>
-          </div>
-        </div>`;
-      return;
-    }
-
-    filtered.forEach(([key, tpl], i) => {
-      const card = document.createElement('div');
-      card.className = 'script-card';
-      card.style.animationDelay = `${i * 25}ms`;
-
-      // Highlight matched text
-      const highlight = (text) => {
-        if (!q) return this.esc(text);
-        const regex = new RegExp(`(${q.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})`, 'gi');
-        return this.esc(text).replace(regex, '<mark style="background:rgba(61,214,245,.2);color:var(--accent);border-radius:2px;padding:0 1px">$1</mark>');
-      };
-
-      const verifiedBadge = tpl.verified
-        ? '<span class="tpl-verified-badge" title="Tested and confirmed working">✓ Verified</span>'
-        : '';
-      card.innerHTML = `
-        <div class="sc-top" style="margin-bottom:8px;gap:6px;flex-wrap:wrap">
-          <span class="tpl-cat">${this.esc(tpl.category)}</span>
-          ${verifiedBadge}
-        </div>
-        <div class="sc-name" style="margin-bottom:6px;font-size:14px">${highlight(tpl.name)}</div>
-        <div class="sc-desc" style="margin-bottom:12px;-webkit-line-clamp:3">${highlight(tpl.description)}</div>
-        <div class="sc-actions">
-          <button class="sc-btn use-tpl" style="flex:1">Use template</button>
-          <button class="sc-btn preview-tpl" style="flex:1">Review code</button>
-        </div>
-      `;
-
-      card.querySelector('.use-tpl').addEventListener('click', () => {
-        this.openModalWithTemplate(tpl);
+    this.$("pickParts").addEventListener("click", () => this.pickParts());
+    this.$("copyPrompt").addEventListener("click", async () => {
+      if (!this.$("wish").value.trim()) {
+        this.$("wish").focus();
+        return InjectorUI.toast("Say what you want first", "error");
+      }
+      await this.copy(this.promptText());
+    });
+    this.$("useAnswer").addEventListener("click", () => {
+      const { code, name } = InjectorPrompt.read(this.$("answer").value);
+      if (!code) {
+        this.$("answer").focus();
+        return InjectorUI.toast("Paste the AI’s answer first", "error");
+      }
+      const wish = this.$("wish").value.trim();
+      this.openEditor({
+        values: {
+          code,
+          name: name || wish.slice(0, 60),
+          description: wish,
+          pattern: this.$("askPattern").value.trim(),
+          executionContext: this.$("askApi").checked ? "isolated" : "main",
+        },
+        fromAnswer: true,
       });
-      card.querySelector('.preview-tpl').addEventListener('click', () => {
-        const ov = this.makeOverlay();
-        ov.querySelector('.modal').innerHTML = `
-          <div class="modal-header">
-            <div class="modal-title">Review code: ${this.esc(tpl.name)}</div>
-            <button class="modal-close close-btn">✕</button>
-          </div>
-          <pre class="code-view">${this.esc(tpl.code)}</pre>
-          <div class="modal-actions">
-            <button class="modal-btn cancel close-btn">Close</button>
-            <button class="modal-btn save use-btn">Use template</button>
-          </div>
-        `;
-        ov.querySelectorAll('.close-btn').forEach(b => b.addEventListener('click', () => ov.remove()));
-        ov.querySelector('.use-btn').addEventListener('click', () => {
-          ov.remove();
-          this.openModalWithTemplate(tpl);
+    });
+    draw();
+  }
+
+  /** Opened from the popup, so we know which tab the user means. */
+  askAbout(params) {
+    this.ask.page = Number(params.get("page")) || null;
+    this.ask.url = params.get("url") || "";
+    this.ask.title = params.get("title") || "";
+    try {
+      this.$("askPattern").value = `*.${new URL(this.ask.url).hostname.replace(/^www\./, "")}`;
+    } catch {}
+    this.drawPrompt();
+  }
+
+  promptText() {
+    // Query strings can hold search words or tokens; the path is enough.
+    return InjectorPrompt.build({
+      wish: this.$("wish").value,
+      pattern: this.$("askPattern").value.trim(),
+      url: this.ask.url.split(/[?#]/)[0],
+      title: this.ask.title,
+      parts: this.ask.parts,
+      api: this.$("askApi").checked,
+    });
+  }
+
+  drawPrompt() {
+    const text = this.promptText();
+    const wish = this.$("wish").value.trim();
+    const box = this.$("promptText");
+    box.textContent = text;
+    if (wish) {
+      const at = text.indexOf(wish);
+      const mark = document.createElement("mark");
+      mark.textContent = wish;
+      box.replaceChildren(text.slice(0, at), mark, text.slice(at + wish.length));
+    }
+    this.$("promptSize").textContent = `${text.split(/\s+/).length} words`;
+    const pattern = this.$("askPattern").value;
+    this.$("askPatternHint").textContent = pattern ? InjectorMatch.describe(pattern) : "";
+    this.$("privacyNote").hidden = this.ask.parts.length === 0;
+    this.$("pickHelp").hidden = this.ask.parts.length > 0;
+    this.$("pickParts").querySelector("span").textContent = this.ask.parts.length ? "Point at more" : "Point at it on the page";
+
+    const list = this.$("parts");
+    list.replaceChildren(
+      ...this.ask.parts.map((part, i) => {
+        const li = document.createElement("li");
+        li.innerHTML = `<div><strong>${InjectorUI.esc(part.label)}</strong><code>${InjectorUI.esc(part.selector)}</code></div>
+          <button class="icon-btn" type="button" aria-label="Remove ${InjectorUI.esc(part.label)}">${InjectorUI.icon("close")}</button>`;
+        li.querySelector("button").addEventListener("click", () => {
+          this.ask.parts.splice(i, 1);
+          this.drawPrompt();
         });
-        ov.addEventListener('click', e => { if (e.target === ov) ov.remove(); });
-        document.body.appendChild(ov);
-      });
+        return li;
+      }),
+    );
+  }
 
-      grid.appendChild(card);
-    });
+  async pickParts() {
+    const here = await chrome.tabs.getCurrent();
+    const tab = this.ask.page && (await chrome.tabs.get(this.ask.page).catch(() => null));
+    if (!tab) return InjectorUI.toast("Open the website, click the Injector icon and choose Ask AI", "error");
+    try {
+      const answer = chrome.tabs.sendMessage(tab.id, { action: "pickParts" });
+      await chrome.tabs.update(tab.id, { active: true });
+      const res = await answer;
+      const known = new Set(this.ask.parts.map((p) => p.selector));
+      this.ask.parts.push(...(res?.parts || []).filter((p) => !known.has(p.selector)));
+      if (res?.url) Object.assign(this.ask, { url: res.url, title: res.title });
+    } catch {
+      InjectorUI.toast("Reload the website, then try again", "error");
+    }
+    await chrome.tabs.update(here.id, { active: true });
+    this.drawPrompt();
   }
 
   /* ── SETTINGS ── */
-  setupSettings() {
-    // Load settings
-    this.send({ action: 'getSettings' }, res => {
-      const s = res.settings || {};
-      document.getElementById('set-autorun').checked = s.autoRun !== false;
-      document.getElementById('set-debug').checked   = !!s.debugMode;
-    });
+  async setupSettings() {
+    this.$("set-export").addEventListener("click", () => this.exportScripts());
+    this.$("set-import").addEventListener("click", () => this.importScripts());
+    this.$("set-deleteAll").addEventListener("click", () => this.deleteAll());
+    this.$("usBtn").addEventListener("click", () => this.enableUserScripts());
+    // The switch lives on Chrome's page, so look again when the user returns.
+    window.addEventListener("focus", () => this.checkUserScripts());
 
-    ['set-autorun','set-debug'].forEach(id => {
-      document.getElementById(id).addEventListener('change', () => {
-        const s = {
-          autoRun:   document.getElementById('set-autorun').checked,
-          debugMode: document.getElementById('set-debug').checked
-        };
-        this.send({ action: 'saveSettings', settings: s }, () => this.toast('Settings saved ✓', 'success'));
-      });
-    });
-
-    document.getElementById('set-export').addEventListener('click', () => this.exportScripts());
-    document.getElementById('set-import').addEventListener('click', () => this.importScripts());
-    document.getElementById('set-deleteAll').addEventListener('click', () => {
-      if (!confirm('Delete ALL scripts? This cannot be undone!')) return;
-      const ids = Object.keys(this.scripts);
-      Promise.all(ids.map(id => new Promise(r => this.send({ action: 'deleteScript', scriptId: id }, r))))
-        .then(() => {
-          this.scripts = {}; this.filtered = {};
-          this.renderGrid(); this.updateStats();
-          this.toast('All scripts deleted', 'warn');
-        });
-    });
+    const auto = this.$("set-autorun");
+    const debug = this.$("set-debug");
+    [auto, debug].forEach((el) =>
+      el.addEventListener("change", async () => {
+        const res = await InjectorUI.send({ action: "saveSettings", settings: { autoRun: auto.checked, debugMode: debug.checked } });
+        InjectorUI.toast(res.error || "Saved", res.error ? "error" : "");
+      }),
+    );
+    this.checkUserScripts();
+    const { settings } = await InjectorUI.send({ action: "getSettings" });
+    auto.checked = settings?.autoRun !== false;
+    debug.checked = Boolean(settings?.debugMode);
   }
 
-  /* ── EXPORT / IMPORT ── */
+  async checkUserScripts() {
+    const { userScripts } = await InjectorUI.send({ action: "getCapabilities" });
+    this.userScripts = Boolean(userScripts);
+    this.$("usBtn").hidden = this.userScripts;
+    this.$("usText").textContent = this.userScripts
+      ? "On. Scripts can call the APIs you approve, and they also run on sites that block added scripts."
+      : "Needed for scripts that call an API, and for sites that block added scripts.";
+  }
+
+  async enableUserScripts() {
+    // Must be the first call: Chrome only shows the request right after a click.
+    const granted = await chrome.permissions.request({ permissions: ["userScripts"] }).catch(() => false);
+    if (!granted) return InjectorUI.toast("Permission was not given, so nothing changed");
+    await this.checkUserScripts();
+    if (this.userScripts) return InjectorUI.toast("Turned on");
+    const go = await InjectorUI.ask({
+      title: "One more switch",
+      text: "Chrome asks you to confirm this yourself. On the next page, turn on “Allow User Scripts”, then come back here.",
+      yes: "Open that page",
+    });
+    if (go) chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` });
+  }
+
   exportScripts() {
-    const data = JSON.stringify(this.scripts, null, 2);
-    const blob = new Blob([data], { type: 'application/json' });
-    const url  = URL.createObjectURL(blob);
-    const a    = document.createElement('a');
-    a.href = url; a.download = `injector-${Date.now()}.json`;
-    a.click(); URL.revokeObjectURL(url);
-    this.toast('Scripts exported ↓', 'success');
+    if (!Object.keys(this.scripts).length) return InjectorUI.toast("There are no scripts to export");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(this.scripts, null, 2)], { type: "application/json" }));
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `injector-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
   }
 
   importScripts() {
-    const input = document.createElement('input');
-    input.type = 'file'; input.accept = '.json';
-    input.onchange = async e => {
-      const file = e.target.files[0];
+    const input = document.createElement("input");
+    input.type = "file";
+    input.accept = ".json,application/json";
+    input.addEventListener("change", async () => {
+      const file = input.files[0];
       if (!file) return;
-      const text = await file.text();
+      let entries = [];
       try {
-        const imported = JSON.parse(text);
-        const entries  = Object.entries(imported);
-        if (!entries.length) { this.toast('No scripts found in file', 'error'); return; }
-        if (!confirm(`Import ${entries.length} script(s)? Existing matches will be overwritten.`)) return;
-
-        let ok = 0, fail = 0;
-        for (const [id, data] of entries) {
-          await new Promise(r => this.send({ action: 'saveScript', scriptId: id, scriptData: data },
-            res => { res.success ? ok++ : fail++; r(); }));
-        }
-        await this.loadScripts();
-        this.toast(`Imported ${ok} script(s)${fail ? `, ${fail} failed` : ''} ✓`, fail ? 'warn' : 'success');
-      } catch (err) {
-        this.toast('Invalid JSON: ' + err.message, 'error');
+        const data = JSON.parse(await file.text());
+        entries = Object.entries(data).filter(([, s]) => s && typeof s.code === "string" && s.code.trim());
+      } catch {
+        return InjectorUI.toast("This file is not valid JSON", "error");
       }
-    };
+      if (!entries.length) return InjectorUI.toast("No Injector scripts in this file", "error");
+
+      const replaced = entries.filter(([id]) => this.scripts[id]).length;
+      const count = `${entries.length} script${entries.length > 1 ? "s" : ""}`;
+      const yes = await InjectorUI.ask({
+        title: `Import ${count}?`,
+        text: `${replaced ? `${replaced} of them will replace scripts you already have. ` : ""}Only import files you trust: scripts that were on will run on matching websites.`,
+        yes: "Import",
+      });
+      if (!yes) return;
+      let failed = 0;
+      for (const [id, data] of entries) {
+        const res = await InjectorUI.send({ action: "saveScript", scriptId: id, scriptData: { ...data, pattern: data.pattern || id } });
+        if (res.error) failed++;
+      }
+      this.goTo("scripts");
+      InjectorUI.toast(failed ? `${failed} could not be imported` : `Imported ${count}`, failed ? "error" : "");
+    });
     input.click();
   }
 
-  /* ── GUIDE ── */
-  setupGuide() {
-    const PROMPTS = [
-      {
-        label: 'Hide elements',
-        title: 'Hide ads / unwanted elements',
-        preview: 'Write a JS script to hide [element description] on [site name]...',
-        prompt: `Write a JavaScript script to automatically hide [ELEMENT DESCRIPTION - example: the floating chat button, the sidebar ads, the cookie banner] on [WEBSITE NAME].
-
-Requirements:
-- Wrapped in an IIFE: (function() { ... })();
-- Vanilla JS only, no external libraries
-- Use MutationObserver to also hide elements that load dynamically
-- Add console.log('[Injector] Done') at the end
-- Put configurable selectors as constants at the top with comments`,
-      },
-      {
-        label: 'Automation',
-        title: 'Automate tasks',
-        preview: 'Write a JS script to automate [action] on [site]...',
-        prompt: `Write a JavaScript script to automatically [ACTION DESCRIPTION - example: click the "Accept cookies" button, fill in the login form with my credentials, skip the intro animation] on [WEBSITE NAME].
-
-Requirements:
-- Wrapped in an IIFE: (function() { ... })();
-- Vanilla JS only, no external libraries
-- Handle the case where the element might not exist yet (use setTimeout or MutationObserver)
-- Add console.log('[Injector] Done') at the end
-- Put configurable selectors as constants at the top with comments`,
-      },
-      {
-        label: 'Monitor / Alert',
-        title: 'Alert when something changes',
-        preview: 'Write a JS script to monitor [content] and alert when changed...',
-        prompt: `Write a JavaScript script to monitor [CONTENT TO MONITOR - example: the price of the product, the stock status, a specific text element] on [WEBSITE NAME] and show a browser notification or console alert when it changes.
-
-Requirements:
-- Wrapped in an IIFE: (function() { ... })();
-- Vanilla JS only, no external libraries
-- Check every [30] seconds using setInterval
-- Store the previous value in localStorage to persist across page reloads
-- Show an alert or console.log when change is detected
-- Put config variables (selector, interval, storage key) at the top as constants`,
-      },
-      {
-        label: 'Style changes',
-        title: 'Change page appearance',
-        preview: 'Write a JS script to [style change] on [site]...',
-        prompt: `Write a JavaScript script to [STYLE CHANGE DESCRIPTION - example: make the font larger and more readable, change the background to dark mode, hide the left sidebar and make the content area wider, increase line spacing] on [WEBSITE NAME].
-
-Requirements:
-- Wrapped in an IIFE: (function() { ... })();
-- Vanilla JS only — inject a <style> tag with CSS, do not use external stylesheets
-- Use !important on CSS rules to override site styles
-- The script should be toggleable: running it again should undo the changes
-- Add console.log('[Injector] Style applied/removed') at the end`,
-      },
-      {
-        label: 'Collect data',
-        title: 'Get / copy data from page',
-        preview: 'Write a JS script to collect [data] from [page] and copy...',
-        prompt: `Write a JavaScript script to collect [DATA DESCRIPTION - example: all product names and prices, all article titles and links, all table data] from [WEBSITE NAME] and copy them to the clipboard as plain text (one item per line) or as CSV.
-
-Requirements:
-- Wrapped in an IIFE: (function() { ... })();
-- Vanilla JS only, no external libraries
-- Use navigator.clipboard.writeText() to copy to clipboard
-- Show a toast notification (a small div temporarily injected into the page) when done, displaying how many items were collected
-- Put configurable selectors as constants at the top`,
-      },
-      {
-        label: 'General',
-        title: 'Custom request — describe anything',
-        preview: 'Use when you know what you want but none of the other prompts fits...',
-        prompt: `I want to create a JavaScript script that runs automatically on [WEBSITE NAME].
-
-Goal: [DESCRIBE WHAT YOU WANT THE SCRIPT TO DO IN DETAIL - be as specific as possible, in English]
-
-Technical requirements (must be fulfilled so that the script works with my extension):
-- Wrap in IIFE: (function() { ... })();
-- Only use vanilla JavaScript, no external libraries
-- Add console.log('[Injector] Done') at the end
-- Define configurable selectors as constants at the top with comments
-- If necessary, handle dynamically loading elements with MutationObserver or setTimeout
-
-Return to me a complete code block without detailed explanations.`,
-      },
-    ];
-
-    const grid = document.getElementById('promptCards');
-    if (!grid) return;
-
-    grid.innerHTML = PROMPTS.map((p, i) => `
-      <div class="prompt-card">
-        <div class="prompt-card-label">${this.esc(p.label)}</div>
-        <div class="prompt-card-title">${this.esc(p.title)}</div>
-        <div class="prompt-card-preview">${this.esc(p.preview)}</div>
-        <div class="prompt-card-footer">
-          <button class="copy-prompt-btn" data-idx="${i}">⎘ Copy Prompt</button>
-          <a class="open-ai-btn" href="https://chatgpt.com" target="_blank">↗ Open ChatGPT</a>
-        </div>
-      </div>
-    `).join('');
-
-    grid.querySelectorAll('.copy-prompt-btn').forEach(btn => {
-      btn.addEventListener('click', () => {
-        const idx = parseInt(btn.dataset.idx);
-        navigator.clipboard.writeText(PROMPTS[idx].prompt).then(() => {
-          const orig = btn.textContent;
-          btn.textContent = '✓ Copied!';
-          btn.style.background = 'rgba(45,212,160,.15)';
-          btn.style.borderColor = 'rgba(45,212,160,.3)';
-          btn.style.color = 'var(--success)';
-          setTimeout(() => {
-            btn.textContent = orig;
-            btn.style.background = '';
-            btn.style.borderColor = '';
-            btn.style.color = '';
-          }, 2000);
-          this.toast('Prompt copied! Paste into ChatGPT ✓', 'success');
-        });
-      });
+  async deleteAll() {
+    const count = Object.keys(this.scripts).length;
+    if (!count) return InjectorUI.toast("There are no scripts to delete");
+    const yes = await InjectorUI.ask({
+      title: `Delete all ${count} scripts?`,
+      text: "This cannot be undone. Export them first if you might need them.",
+      yes: "Delete all",
+      danger: true,
     });
-  }
-
-  /* ── URL PARAMS ── */
-  checkUrlParams() {
-    const p = new URLSearchParams(location.search);
-    if (p.has('tab')) {
-      this.goTo(p.get('tab'));
-    }
-    if (p.has('edit')) {
-      const id = p.get('edit');
-      setTimeout(() => { if (this.scripts[id]) this.openModal(id); }, 300);
-    }
-    if (p.has('action') && p.get('action') === 'add') {
-      p.delete('action');
-      const query = p.toString();
-      history.replaceState(null, '', location.pathname + (query ? '?' + query : '') + location.hash);
-      setTimeout(() => this.openModal(), 200);
-    }
-  }
-
-  /* ── HELPERS ── */
-  makeOverlay() {
-    const div = document.createElement('div');
-    div.className = 'modal-overlay';
-    div.innerHTML = '<div class="modal"></div>';
-    return div;
-  }
-
-  send(msg, cb) {
-    chrome.runtime.sendMessage(msg, res => {
-      if (chrome.runtime.lastError) console.warn(chrome.runtime.lastError.message);
-      cb(res || {});
-    });
-  }
-
-  esc(t) {
-    const d = document.createElement('div');
-    d.textContent = String(t ?? '');
-    return d.innerHTML;
-  }
-
-  toast(msg, type = '', dur = 2500) {
-    const el = document.getElementById('toast');
-    el.textContent = msg;
-    el.className = `toast show${type ? ' ' + type : ''}`;
-    clearTimeout(this._tt);
-    this._tt = setTimeout(() => el.classList.remove('show'), dur);
+    if (!yes) return;
+    const res = await InjectorUI.send({ action: "deleteAllScripts" });
+    InjectorUI.toast(res.error || "All scripts deleted", res.error ? "error" : "");
   }
 }
 
-const optionsManager = new OptionsManager();
-window._om = optionsManager;
+const manager = new OptionsManager();
 
-// Auto-refresh when storage changes from any source (popup, content script...)
-chrome.storage.local.onChanged.addListener((changes) => {
-  if (changes.userScripts) {
-    optionsManager.scripts  = changes.userScripts.newValue || {};
-    optionsManager.filtered = { ...optionsManager.scripts };
-    optionsManager.renderGrid();
-    optionsManager.updateStats();
-  }
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === "local" && (changes.userScripts || changes.lastRun)) manager.load();
 });

@@ -1,737 +1,166 @@
-<!DOCTYPE html>
-<html>
-<head>
-  <meta charset="utf-8">
-  <title>Injector — Script Manager</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com">
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-  <link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
-  <style>
-    *,*::before,*::after{margin:0;padding:0;box-sizing:border-box}
-    :root{
-      --bg:#f7f8fb;--surface:#eef1f6;--card:#ffffff;--card2:#f1f4f8;
-      --border:rgba(32,38,50,.14);--border2:rgba(32,38,50,.22);
-      --accent:#2456c5;--accent2:#163b8c;--accent-rgb:36,86,197;--accent2-rgb:22,59,140;--success:#1f8f68;
-      --warn:#9a6500;--danger:#b52b47;
-      --text:#202632;--text2:#4b5565;--muted:#687386;--radius:8px;
-    }
-    html,body{height:100%;overflow:hidden;background-color:var(--bg)}
-    body{color:var(--text);font-family:'Inter',sans-serif;font-size:14px;display:flex;flex-direction:column;height:100vh;position:relative}
-    body::before{content:"";position:fixed;inset:0;background-image:url("data:image/svg+xml,%3Csvg viewBox='0 0 256 256' xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='noise'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='0.9' numOctaves='4' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23noise)' opacity='0.03'/%3E%3C/svg%3E");pointer-events:none;z-index:0;opacity:0.4}
-    
-    /* TOPBAR */
-    .topbar{background:rgba(247,248,251,.94);backdrop-filter:blur(12px);border-bottom:1px solid var(--border);padding:0 28px;display:flex;align-items:center;height:58px;gap:16px;position:sticky;top:0;z-index:100}
-    .topbar::after{content:'';position:absolute;bottom:0;left:0;right:0;height:1px;background:linear-gradient(90deg,var(--accent),var(--accent2),transparent);opacity:.45}
-    .brand{display:flex;align-items:center;gap:10px}
-    .brand-icon{width:34px;height:34px;border-radius:9px;display:flex;align-items:center;justify-content:center;overflow:hidden}
-    .brand-icon img{width:100%;height:100%;display:block}
-    .brand-name{font-family:'Space Grotesk',sans-serif;font-size:18px;font-weight:700;color:var(--text)}
-    .brand-name span{color:var(--accent)}
-    .brand-ver{font-family:'JetBrains Mono',monospace;font-size:10px;color:var(--muted);background:var(--card2);border:1px solid var(--border);padding:2px 7px;border-radius:5px}
-    .topbar-actions{margin-left:auto;display:flex;gap:8px}
-    .tb-btn{padding:7px 14px;border:1px solid var(--border);border-radius:8px;background:transparent;color:var(--text);font-family:'Inter',sans-serif;font-size:12.5px;font-weight:600;cursor:pointer;transition:color .18s,background .18s,border-color .18s;display:flex;align-items:center;gap:6px}
-    .tb-btn:hover{border-color:rgba(var(--accent-rgb),.4);color:var(--accent);background:rgba(var(--accent-rgb),.05)}
-    .tb-btn.accent{background:linear-gradient(135deg,var(--accent),var(--accent2));border-color:transparent;color:var(--bg);font-weight:700}
-    .tb-btn.accent:hover{opacity:.9;color:var(--bg);background:linear-gradient(135deg,var(--accent),var(--accent2))}
-    .tb-btn.danger:hover{border-color:rgba(255,90,113,.4);color:var(--danger);background:rgba(255,90,113,.05)}
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Injector: script manager</title>
+    <link rel="icon" href="icons/logo.svg" />
+    <link rel="stylesheet" href="fonts/fonts.css" />
+    <link rel="stylesheet" href="ui.css" />
+    <link rel="stylesheet" href="options.css" />
+  </head>
+  <body>
+    <aside class="side">
+      <div class="brand"><img src="icons/logo.svg" alt="" width="34" height="34" /><span>Injector</span></div>
+      <button class="btn main" id="topAddBtn" type="button"><i data-icon="plus"></i>New script</button>
+      <nav aria-label="Sections">
+        <button type="button" data-page="scripts"><i data-icon="list"></i>Scripts</button>
+        <button type="button" data-page="ask"><i data-icon="spark"></i>Ask AI</button>
+        <button type="button" data-page="templates"><i data-icon="grid"></i>Templates</button>
+        <button type="button" data-page="guide"><i data-icon="book"></i>Guide</button>
+        <button type="button" data-page="settings"><i data-icon="sliders"></i>Settings</button>
+      </nav>
+      <p class="version" id="version"></p>
+    </aside>
 
-    /* LAYOUT */
-    .layout{display:flex;flex:1;min-height:0}
-
-    /* SIDEBAR */
-    .sidebar{width:220px;flex-shrink:0;border-right:1px solid var(--border);background:var(--surface);padding:20px 0;display:flex;flex-direction:column;gap:2px;overflow-y:auto;position:sticky;top:58px;height:calc(100vh - 58px)}
-    .sidebar-section{padding:4px 14px 2px;font-size:10px;font-weight:600;text-transform:uppercase;letter-spacing:.1em;color:var(--muted);margin-top:10px}
-    .sidebar-item{margin:1px 10px;padding:8px 12px;border-radius:8px;display:flex;align-items:center;gap:9px;cursor:pointer;color:var(--text2);font-size:13px;font-weight:500;transition:color .18s,background .18s,border-color .18s;border:1px solid transparent;position:relative;z-index:1}
-    .sidebar-item:hover{color:var(--text);background:rgba(255,255,255,.03)}
-    .sidebar-item.active{color:var(--accent);background:rgba(var(--accent-rgb),.06);border-color:rgba(var(--accent-rgb),.25)}
-    .sidebar-item-icon{font-family:'JetBrains Mono',monospace;font-size:10px;width:20px;text-align:center;color:var(--muted);letter-spacing:.04em}
-    .sidebar-badge{margin-left:auto;font-size:10px;font-weight:700;background:rgba(var(--accent-rgb),.15);color:var(--accent);padding:2px 6px;border-radius:5px}
-    .sidebar-bottom{margin-top:auto;padding:14px 14px 0;border-top:1px solid var(--border)}
-    .sidebar-stat{font-size:11px;color:var(--muted);display:flex;justify-content:space-between;align-items:center;padding:4px 0}
-    .sidebar-stat-val{color:var(--text2);font-weight:600}
-
-    /* MAIN */
-    .main{flex:1;overflow-y:auto;padding:28px;min-height:0}
-    .page{display:none}
-    .page.active{display:block}
-
-    /* PAGE HEADER */
-    .page-header{display:flex;align-items:flex-start;justify-content:space-between;margin-bottom:24px;gap:16px;flex-wrap:wrap}
-    .page-title{font-family:'Space Grotesk',sans-serif;font-size:22px;font-weight:700;color:var(--text);margin-bottom:4px}
-    .page-subtitle{font-size:13px;color:var(--muted)}
-
-    /* TOOLBAR */
-    .toolbar{display:flex;gap:8px;margin-bottom:20px;flex-wrap:wrap}
-    .search-wrap{flex:1;min-width:200px;position:relative}
-    .search-icon{position:absolute;left:11px;top:50%;transform:translateY(-50%);font-size:13px;color:var(--muted);pointer-events:none}
-    .search-input{width:100%;padding:9px 12px 9px 32px;background:transparent;border:1px solid var(--border);border-radius:9px;color:var(--text);font-family:'Inter',sans-serif;font-size:13px;transition:border-color .18s;outline:none}
-    .search-input:focus{border-color:rgba(var(--accent-rgb),.4)}
-    .search-input::placeholder{color:var(--muted)}
-    .filter-btn{padding:8px 13px;background:transparent;border:1px solid var(--border);border-radius:9px;color:var(--text);font-family:'Inter',sans-serif;font-size:12px;font-weight:500;cursor:pointer;transition:color .18s,background .18s,border-color .18s;display:flex;align-items:center;gap:5px;white-space:nowrap}
-    .filter-btn:hover{border-color:rgba(var(--accent-rgb),.4);color:var(--accent);background:rgba(var(--accent-rgb),.05)}
-    .filter-btn.active{border-color:rgba(var(--accent-rgb),.45);color:var(--accent);background:rgba(var(--accent-rgb),.06)}
-
-    /* STATS ROW */
-    .stats-row{display:grid;grid-template-columns:repeat(auto-fit,minmax(140px,1fr));gap:12px;margin-bottom:22px;position:relative;z-index:1}
-    .stat-card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px;display:flex;flex-direction:column;gap:4px;transition:border-color .2s}
-    .stat-card:hover{border-color:rgba(var(--accent-rgb),.22)}
-    .stat-num{font-family:'Space Grotesk',sans-serif;font-size:26px;font-weight:700;line-height:1}
-    .stat-num.accent{color:var(--accent)}
-    .stat-num.success{color:var(--success)}
-    .stat-num.warn{color:var(--warn)}
-    .stat-label{font-size:11.5px;color:var(--muted);font-weight:500}
-
-    /* SCRIPT GRID */
-    .scripts-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(300px,1fr));gap:14px;position:relative;z-index:1}
-    .script-card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:18px;transition:border-color .25s,background .25s;display:flex;flex-direction:column;gap:0;animation:fadeUp .3s ease both;position:relative}
-    @keyframes fadeUp{from{opacity:0;transform:translateY(8px)}to{opacity:1;transform:none}}
-    .script-card:hover{border-color:rgba(var(--accent-rgb),.22);background:var(--card2)}
-    .script-card.disabled-card{opacity:.5}
-    .sc-top{display:flex;align-items:center;gap:10px;margin-bottom:10px}
-    .sc-dot{width:8px;height:8px;border-radius:50%;background:var(--success);flex-shrink:0;box-shadow:0 0 6px var(--success)}
-    .sc-dot.off{background:var(--muted);box-shadow:none}
-    .sc-name{flex:1;font-weight:600;font-size:14.5px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .sc-toggle{appearance:none;width:34px;height:19px;background:var(--muted);border-radius:10px;position:relative;cursor:pointer;transition:background .25s;flex-shrink:0}
-    .sc-toggle::after{content:'';position:absolute;width:15px;height:15px;background:white;border-radius:50%;top:2px;left:2px;transition:left .25s}
-    .sc-toggle:checked{background:var(--success)}
-    .sc-toggle:checked::after{left:17px}
-    .sc-pattern{font-family:'JetBrains Mono',monospace;font-size:11px;color:var(--accent);background:rgba(var(--accent-rgb),.08);border:1px solid rgba(var(--accent-rgb),.15);padding:3px 8px;border-radius:5px;margin-bottom:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .sc-desc{font-size:12.5px;color:var(--text2);margin-bottom:12px;flex:1;line-height:1.5;display:-webkit-box;line-clamp:2;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
-    .sc-meta{display:flex;align-items:center;gap:8px;margin-bottom:12px;font-size:11px;color:var(--muted)}
-    .sc-tag{padding:2px 7px;border-radius:4px;background:var(--card2);border:1px solid var(--border2);font-size:10.5px;color:var(--text2);font-weight:500}
-    .sc-actions{display:flex;gap:6px}
-    .sc-btn{flex:1;padding:7px;border:1px solid var(--border);border-radius:7px;background:transparent;color:var(--muted);font-family:'Inter',sans-serif;font-size:11.5px;font-weight:500;cursor:pointer;transition:all .18s;display:flex;align-items:center;justify-content:center;gap:4px}
-    .sc-btn:hover{border-color:var(--accent);color:var(--accent);background:rgba(var(--accent-rgb),.05)}
-    .sc-btn.del:hover{border-color:var(--danger);color:var(--danger);background:rgba(255,90,113,.05)}
-
-    /* EMPTY */
-    .empty-state{text-align:center;padding:60px 20px;color:var(--muted)}
-    .empty-icon{font-size:48px;margin-bottom:14px;opacity:.5}
-    .empty-title{font-family:'Space Grotesk',sans-serif;font-size:18px;font-weight:600;color:var(--text2);margin-bottom:6px}
-    .empty-desc{font-size:13px;line-height:1.6}
-
-    /* MODAL */
-    .modal-overlay{position:fixed;inset:0;background:rgba(0,0,0,.7);backdrop-filter:blur(4px);display:flex;align-items:center;justify-content:center;z-index:999;animation:fadein .2s ease}
-    @keyframes fadein{from{opacity:0}to{opacity:1}}
-    .modal{background:var(--surface);border:1px solid var(--border2);border-radius:16px;padding:28px;width:min(660px,95vw);max-height:88vh;overflow-y:auto;box-shadow:0 24px 60px rgba(0,0,0,.6);animation:modalIn .25s ease}
-    @keyframes modalIn{from{opacity:0;transform:scale(.96)}to{opacity:1;transform:none}}
-    .modal::-webkit-scrollbar{width:4px}
-    .modal::-webkit-scrollbar-track{background:transparent}
-    .modal::-webkit-scrollbar-thumb{background:var(--border2);border-radius:2px}
-    .modal-header{display:flex;align-items:center;justify-content:space-between;margin-bottom:22px}
-    .modal-title{font-family:'Space Grotesk',sans-serif;font-size:19px;font-weight:700}
-    .modal-close{width:30px;height:30px;background:transparent;border:1px solid transparent;border-radius:7px;cursor:pointer;display:flex;align-items:center;justify-content:center;font-size:14px;color:var(--muted);transition:color .18s,border-color .18s,background .18s}
-    .modal-close:hover{color:var(--danger);border-color:rgba(255,90,113,.35);background:rgba(255,90,113,.05)}
-
-    /* FORM */
-    .form-grid{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin-bottom:16px}
-    .form-grid .full{grid-column:1/-1}
-    .form-group{display:flex;flex-direction:column;gap:6px;justify-content: center;}
-    .form-label{font-size:12px;font-weight:600;color:var(--text2);letter-spacing:.03em}
-    .form-label .req{color:var(--accent)}
-    .form-input,.form-textarea{background:transparent;border:1px solid var(--border);border-radius:8px;padding:9px 12px;color:var(--text);font-family:'Inter',sans-serif;font-size:13px;transition:border-color .18s,box-shadow .18s;outline:none;width:100%}
-    .form-input:focus,.form-textarea:focus{border-color:rgba(var(--accent-rgb),.45);box-shadow:0 0 0 3px rgba(var(--accent-rgb),.06)}
-    .form-input::placeholder,.form-textarea::placeholder{color:var(--muted)}
-    .form-textarea{resize:vertical;min-height:48px;font-family:'Inter',sans-serif}
-    .form-textarea.code{font-family:'JetBrains Mono',monospace;font-size:12.5px;min-height:220px;line-height:1.6}
-    .form-textarea{scrollbar-color:var(--border2) var(--card2);scrollbar-width:thin}
-    .form-textarea::-webkit-scrollbar{width:8px}
-    .form-textarea::-webkit-scrollbar-track{background:var(--card2);border-inline-start:1px solid var(--border)}
-    .form-textarea::-webkit-scrollbar-thumb{background:var(--border2);border:2px solid var(--card2);border-radius:4px}
-    .form-textarea::-webkit-scrollbar-thumb:hover{background:var(--accent)}
-    .pattern-hint{background:rgba(245,166,35,.07);border:1px solid rgba(245,166,35,.18);border-radius:8px;padding:10px 12px;font-size:11.5px;color:var(--text2);line-height:1.6}
-    .pattern-hint code{font-family:'JetBrains Mono',monospace;color:var(--warn);font-size:11px}
-    .modal-actions{display:flex;gap:10px;margin-top:20px;justify-content:flex-end}
-    .modal-btn{padding:9px 20px;border-radius:8px;font-family:'Inter',sans-serif;font-size:13px;font-weight:600;cursor:pointer;transition:color .18s,background .18s,border-color .18s,opacity .18s;border:1px solid transparent}
-    .modal-btn.save{background:linear-gradient(135deg,var(--accent),var(--accent2));color:var(--bg);font-weight:700}
-    .modal-btn.save:hover{opacity:.9}
-    .modal-btn.cancel{background:transparent;color:var(--text);border:1px solid var(--border)}
-    .modal-btn.cancel:hover{border-color:rgba(var(--accent-rgb),.4);color:var(--accent);background:rgba(var(--accent-rgb),.05)}
-
-    /* BUILT-IN NOTICE on templates page */
-    .tpl-builtin-notice{display:flex;gap:12px;align-items:flex-start;background:rgba(245,166,35,.05);border:1px solid rgba(245,166,35,.22);border-left:3px solid rgba(245,166,35,.55);border-radius:9px;padding:12px 16px;margin-bottom:18px;font-size:12.5px;color:var(--text2);line-height:1.55}
-    .tpl-builtin-notice-icon{font-size:18px;flex-shrink:0;color:var(--warn);margin-top:1px}
-    .tpl-builtin-notice-body strong{color:var(--text)}
-    .tpl-builtin-pill{display:inline-flex;align-items:center;gap:4px;padding:1px 8px;margin:0 2px;background:rgba(245,166,35,.1);border:1px solid rgba(245,166,35,.3);border-radius:10px;color:var(--warn);font-size:11.5px;font-weight:600;white-space:nowrap}
-
-    /* TEMPLATES */
-    .templates-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:10px;max-height:55vh;overflow-y:auto;padding:2px}
-    .templates-grid::-webkit-scrollbar{width:4px}
-    .templates-grid::-webkit-scrollbar-thumb{background:var(--border2);border-radius:2px}
-    .tpl-card{background:var(--card);border:1px solid var(--border);border-radius:10px;padding:14px;cursor:pointer;transition:border-color .2s,background .2s;position:relative}
-    .tpl-card:hover{border-color:rgba(var(--accent-rgb),.22);background:var(--card2)}
-    .tpl-cat{display:inline-block;font-size:10px;font-weight:700;padding:2px 8px;border-radius:5px;background:rgba(var(--accent-rgb),.12);color:var(--accent);border:1px solid rgba(var(--accent-rgb),.2);margin-bottom:8px;text-transform:uppercase;letter-spacing:.06em}
-    .tpl-verified-badge{display:inline-flex;align-items:center;font-family:'JetBrains Mono',monospace;font-size:9.5px;font-weight:700;padding:2px 7px;border-radius:10px;background:rgba(45,212,160,.1);color:var(--success);border:1px solid rgba(45,212,160,.3);letter-spacing:.05em;white-space:nowrap;cursor:help}
-    .tpl-name{font-size:13.5px;font-weight:600;color:var(--text);margin-bottom:5px}
-    .tpl-desc{font-size:11.5px;color:var(--muted);line-height:1.4}
-
-    /* CODE VIEW */
-    .code-view{background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:16px;font-family:'JetBrains Mono',monospace;font-size:12px;line-height:1.7;color:var(--text2);white-space:pre-wrap;word-break:break-word;max-height:55vh;overflow-y:auto}
-    .code-view::-webkit-scrollbar{width:4px}
-    .code-view::-webkit-scrollbar-thumb{background:var(--border2);border-radius:2px}
-
-    /* SETTINGS PAGE */
-    .settings-grid{display:flex;flex-direction:column;gap:16px}
-    .settings-card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:20px}
-    .settings-card-title{font-family:'Space Grotesk',sans-serif;font-size:15px;font-weight:700;margin-bottom:14px;display:flex;align-items:center;gap:8px}
-    .setting-row{display:flex;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--border)}
-    .setting-row:last-child{border-bottom:none;padding-bottom:0}
-    .setting-info{flex:1}
-    .setting-name{font-size:13.5px;font-weight:500;color:var(--text);margin-bottom:2px}
-    .setting-desc{font-size:12px;color:var(--muted)}
-    .toggle2{appearance:none;width:38px;height:22px;background:var(--muted);border-radius:11px;position:relative;cursor:pointer;transition:background .25s;flex-shrink:0}
-    .toggle2::after{content:'';position:absolute;width:18px;height:18px;background:white;border-radius:50%;top:2px;left:2px;transition:left .25s}
-    .toggle2:checked{background:var(--success)}
-    .toggle2:checked::after{left:18px}
-
-    .tpl-chip{padding:5px 12px;border-radius:20px;font-size:12px;font-weight:500;cursor:pointer;border:1px solid var(--border);background:transparent;color:var(--text);transition:color .18s,background .18s,border-color .18s;white-space:nowrap;font-family:'Inter',sans-serif}
-    .tpl-chip:hover{border-color:rgba(var(--accent-rgb),.4);color:var(--accent);background:rgba(var(--accent-rgb),.05)}
-    .tpl-chip.active{background:rgba(var(--accent-rgb),.08);border-color:rgba(var(--accent-rgb),.45);color:var(--accent);font-weight:600}
-    .tpl-chip-all.active{background:rgba(var(--accent2-rgb),.08);border-color:rgba(var(--accent2-rgb),.45);color:var(--accent2)}
-
-    /* GUIDE PAGE */
-    .guide-hero{background:linear-gradient(135deg,rgba(var(--accent-rgb),.08),rgba(var(--accent2-rgb),.08));border:1px solid rgba(var(--accent-rgb),.15);border-radius:var(--radius);padding:28px 32px;margin-bottom:24px;position:relative;overflow:hidden}
-    .guide-hero-title{font-family:'Space Grotesk',sans-serif;font-size:20px;font-weight:800;color:var(--text);margin-bottom:6px}
-    .guide-hero-sub{font-size:13.5px;color:var(--text2);line-height:1.6;max-width:480px}
-
-    /* SECURITY WARNING BANNER */
-    .sec-banner{background:rgba(255,90,113,.06);border:1px solid rgba(255,90,113,.25);border-radius:var(--radius);padding:16px 20px;margin-bottom:24px;display:flex;gap:14px;align-items:flex-start}
-    .sec-banner-icon{font-size:22px;flex-shrink:0;margin-top:1px}
-    .sec-banner-title{font-size:13.5px;font-weight:700;color:var(--danger);margin-bottom:5px}
-    .sec-banner-body{font-size:12.5px;color:var(--text2);line-height:1.65}
-    .sec-banner-body strong{color:var(--text)}
-    .sec-banner-body ul{margin:6px 0 0 16px;display:flex;flex-direction:column;gap:3px}
-
-    /* WARNING IN MODAL */
-    .code-warning{display:flex;gap:9px;align-items:flex-start;background:rgba(255,90,113,.05);border:1px solid rgba(255,90,113,.18);border-radius:7px;padding:9px 12px;margin-bottom:8px}
-    .code-warning-icon{font-size:14px;flex-shrink:0;margin-top:1px}
-    .code-warning-text{font-size:11.5px;color:var(--text2);line-height:1.5}
-    .code-warning-text strong{color:var(--danger)}
-    .code-warning-text a{color:var(--accent);text-decoration:none}
-    .code-warning-text a:hover{text-decoration:underline}
-
-    /* CONFIRM CHECKBOX */
-    .confirm-row{display:flex;align-items:flex-start;gap:10px;padding:10px 14px;background:rgba(255,90,113,.05);border:1px solid rgba(255,90,113,.18);border-radius:8px;margin-top:14px;cursor:pointer}
-    .confirm-row input[type=checkbox]{width:16px;height:16px;accent-color:var(--danger);cursor:pointer;flex-shrink:0;margin-top:2px}
-    .confirm-row-label{font-size:12.5px;color:var(--text2);line-height:1.5;cursor:pointer}
-    .confirm-row-label strong{color:var(--text)}
-
-    /* CUSTOM CHECKBOX */
-    .checkbox-label{display:flex;align-items:center;gap:8px;cursor:pointer;font-size:12.5px;color:var(--text2);line-height:1.4}
-    .checkbox-label input[type=checkbox]{display:none}
-    .checkmark{width:18px;height:18px;border:2px solid var(--border);border-radius:4px;background:var(--card);position:relative;transition:all .2s;flex-shrink:0}
-    .checkbox-label input[type=checkbox]:checked + .checkmark{background:var(--accent);border-color:var(--accent)}
-    .checkbox-label input[type=checkbox]:checked + .checkmark::after{content:'';position:absolute;left:5px;top:2px;width:5px;height:8px;border:solid white;border-width:0 2px 2px 0;transform:rotate(45deg)}
-    .checkbox-label:hover .checkmark{border-color:var(--border2)}
-
-    .guide-section{margin-bottom:28px}
-    .guide-section-title{font-family:'Space Grotesk',sans-serif;font-size:15px;font-weight:700;color:var(--text);margin-bottom:14px;display:flex;align-items:center;gap:8px}
-    .guide-section-title::after{content:'';flex:1;height:1px;background:var(--border)}
-
-    .steps{display:flex;flex-direction:column;gap:10px}
-    .step{display:flex;gap:14px;align-items:flex-start;background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:14px 16px;transition:border-color .18s}
-    .step:hover{border-color:rgba(var(--accent-rgb),.22)}
-    .step-num{width:28px;height:28px;border-radius:50%;background:linear-gradient(135deg,var(--accent),var(--accent2));display:flex;align-items:center;justify-content:center;font-family:'Space Grotesk',sans-serif;font-size:13px;font-weight:800;color:var(--bg);flex-shrink:0;margin-top:1px}
-    .step-title{font-size:13.5px;font-weight:600;color:var(--text);margin-bottom:3px}
-    .step-desc{font-size:12.5px;color:var(--muted);line-height:1.55}
-    .step-desc code{font-family:'JetBrains Mono',monospace;font-size:11.5px;color:var(--accent);background:rgba(var(--accent-rgb),.08);padding:1px 5px;border-radius:4px}
-    .step-action{margin-top:8px}
-    .step-btn{display:inline-flex;align-items:center;gap:5px;padding:5px 12px;background:transparent;border:1px solid rgba(var(--accent-rgb),.3);border-radius:6px;color:var(--accent);font-size:11.5px;font-weight:600;cursor:pointer;transition:background .18s,border-color .18s;font-family:'Inter',sans-serif}
-    .step-btn:hover{background:rgba(var(--accent-rgb),.08);border-color:rgba(var(--accent-rgb),.5)}
-
-    .pattern-table{width:100%;border-collapse:collapse;background:var(--card);border:1px solid var(--border);border-radius:var(--radius);overflow:hidden}
-    .pattern-table th{padding:10px 14px;font-size:10.5px;font-weight:700;text-transform:uppercase;letter-spacing:.08em;color:var(--muted);background:var(--card2);text-align:left}
-    .pattern-table td{padding:9px 14px;font-size:12.5px;border-top:1px solid var(--border)}
-    .pattern-table td:first-child{font-family:'JetBrains Mono',monospace;font-size:12px;color:var(--accent)}
-    .pattern-table td:last-child{color:var(--text2)}
-    .pattern-table tr:hover td{background:rgba(255,255,255,.02)}
-
-    .prompt-cards{display:grid;grid-template-columns:1fr 1fr;gap:12px}
-    .prompt-card{background:var(--card);border:1px solid var(--border);border-radius:var(--radius);padding:16px;transition:border-color .18s,background .18s}
-    .prompt-card:hover{border-color:rgba(var(--accent2-rgb),.22);background:var(--card2)}
-    .prompt-card-label{font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.1em;color:var(--accent2);margin-bottom:8px}
-    .prompt-card-title{font-size:13px;font-weight:600;color:var(--text);margin-bottom:6px}
-    .prompt-card-preview{font-family:'JetBrains Mono',monospace;font-size:10.5px;color:var(--muted);line-height:1.5;margin-bottom:10px;display:-webkit-box;line-clamp:3;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
-    .prompt-card-footer{display:flex;align-items:center;justify-content:space-between}
-    .copy-prompt-btn{display:inline-flex;align-items:center;gap:4px;padding:5px 11px;background:transparent;border:1px solid rgba(var(--accent2-rgb),.35);border-radius:6px;color:var(--accent2);font-size:11px;font-weight:600;cursor:pointer;transition:background .18s,border-color .18s;font-family:'Inter',sans-serif}
-    .copy-prompt-btn:hover{background:rgba(var(--accent2-rgb),.08);border-color:rgba(var(--accent2-rgb),.55)}
-    .open-ai-btn{display:inline-flex;align-items:center;gap:4px;padding:5px 11px;background:transparent;border:1px solid rgba(45,212,160,.3);border-radius:6px;color:var(--success);font-size:11px;font-weight:600;cursor:pointer;transition:background .18s,border-color .18s;text-decoration:none;font-family:'Inter',sans-serif}
-    .open-ai-btn:hover{background:rgba(45,212,160,.08);border-color:rgba(45,212,160,.5)}
-
-    .tip-box{background:rgba(245,166,35,.06);border:1px solid rgba(245,166,35,.18);border-radius:9px;padding:13px 16px;font-size:12.5px;color:var(--text2);line-height:1.6;display:flex;gap:10px;align-items:flex-start}
-    .tip-box-icon{font-family:'JetBrains Mono',monospace;font-size:10px;font-weight:600;letter-spacing:.04em;flex-shrink:0;margin-top:3px;color:var(--accent)}
-    .tip-box strong{color:var(--warn)}
-    .tip-box code{font-family:'JetBrains Mono',monospace;font-size:11.5px;color:var(--accent);background:rgba(var(--accent-rgb),.08);padding:1px 5px;border-radius:4px}
-
-    /* TOAST */
-    #toast{position:fixed;bottom:22px;left:50%;transform:translateX(-50%) translateY(20px);background:var(--card2);border:1px solid var(--border2);border-radius:9px;padding:9px 18px;font-size:13px;font-weight:500;opacity:0;transition:all .3s;pointer-events:none;z-index:9999;white-space:nowrap;display:flex;align-items:center;gap:8px}
-    #toast.show{opacity:1;transform:translateX(-50%) translateY(0)}
-    #toast.success{border-color:rgba(45,212,160,.4);color:var(--success)}
-    #toast.error{border-color:rgba(255,90,113,.4);color:var(--danger)}
-    #toast.warn{border-color:rgba(245,166,35,.4);color:var(--warn)}
-
-    /* SCROLLBAR */
-    .main::-webkit-scrollbar{width:5px}
-    .main::-webkit-scrollbar-track{background:transparent}
-    .main::-webkit-scrollbar-thumb{background:var(--border2);border-radius:2px}
-
-    @media(max-width:768px){
-      .sidebar{display:none}
-      .topbar{padding:0 16px}
-      .main{padding:16px}
-      .form-grid{grid-template-columns:1fr}
-      .form-grid .full{grid-column:1}
-    }
-
-    /* Landing-page workbench treatment */
-    body::before{display:none}
-    .topbar{background:var(--bg);backdrop-filter:none}
-    .topbar::after{background:var(--border);opacity:1}
-    .tb-btn,.filter-btn,.search-input,.sc-btn,.step-btn,.copy-prompt-btn,.open-ai-btn{border-radius:4px}
-    .tb-btn.accent,.modal-btn.save{background:var(--accent);border-color:var(--accent);}
-    .tb-btn.accent:hover,.modal-btn.save:hover{background:var(--accent2);opacity:1}
-    .sidebar{background:var(--bg);padding-block:18px}
-    .sidebar-item{border-radius:0;border-inline-start:2px solid transparent;margin:0;padding-block:10px}
-    .sidebar-item:hover{background:var(--card2)}
-    .sidebar-item.active{background:transparent;border-color:var(--accent);}
-    .main{padding:clamp(20px,3vw,40px)}
-    .page-header{border-bottom:1px solid var(--border);padding-bottom:18px;margin-bottom:24px}
-    .stats-row{gap:0;border-block:1px solid var(--border);margin-bottom:24px}
-    .stat-card{border:0;border-inline-end:1px solid var(--border);border-radius:0;background:transparent;padding:14px 16px}
-    .stat-card:last-child{border-inline-end:0}
-    .scripts-grid{gap:0;border-block-start:1px solid var(--border)}
-    .script-card{border:0;border-bottom:1px solid var(--border);border-radius:0;background:transparent;padding:18px 0}
-    .script-card:hover{background:transparent;border-color:var(--border2)}
-    .script-card:last-child{border-bottom:0}
-    .sc-pattern{border-radius:3px}
-    .modal{border-radius:6px;box-shadow:0 18px 45px rgba(32,38,50,.18)}
-    .guide-hero{background:var(--card2);border-radius:0;border-inline-start:3px solid var(--accent);padding:24px 28px}
-    .step{border-inline:0;border-radius:0;padding-inline:0;background:transparent}
-    .step-num{border-radius:0;background:var(--accent)}
-    .pattern-table{border-radius:0}
-    .prompt-card,.settings-card{border-radius:0}
-    .prompt-cards{gap:0}
-    .prompt-card{border-inline-end:0}
-    .prompt-card + .prompt-card{border-inline-start:1px solid var(--border)}
-    .tip-box,.tpl-builtin-notice,.sec-banner{border-radius:0}
-    .tpl-chip{border-radius:4px}
-    .modal-btn{border-radius:4px}
-
-    #scriptsGrid,#templatesGrid{border-block-start:0;gap:12px;grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
-    #scriptsGrid .script-card,#templatesGrid .script-card{border:1px solid var(--border);border-radius:4px;background:var(--card);min-height:220px;padding:16px}
-    #scriptsGrid .script-card:hover,#templatesGrid .script-card:hover{border-color:rgba(var(--accent-rgb),.3);background:var(--card2)}
-    #scriptsGrid .sc-desc,#templatesGrid .sc-desc{min-height:50px}
-    #scriptsGrid .sc-actions,#templatesGrid .sc-actions{margin-top:auto;padding-top:16px;gap:8px}
-    #scriptsGrid .sc-btn,#templatesGrid .sc-btn{min-height:32px}
-
-    @media (prefers-reduced-motion: reduce){
-      *,*::before,*::after{animation-duration:1ms !important;transition-duration:1ms !important}
-    }
-  </style>
-</head>
-<body>
-
-<!-- TOPBAR -->
-<div class="topbar">
-  <div class="brand">
-    <div class="brand-icon"><img src="icons/icon48.png" alt="" width="34" height="34"></div>
-    <div class="brand-name">In<span>jector</span></div>
-    <div class="brand-ver">v2.1.1</div>
-  </div>
-  <div class="topbar-actions">
-    <button class="tb-btn" id="importBtn">↑ Import</button>
-    <button class="tb-btn" id="exportBtn">↓ Export</button>
-    <button class="tb-btn accent" id="topAddBtn">＋ New Script</button>
-  </div>
-</div>
-
-<div class="layout">
-  <!-- SIDEBAR -->
-  <div class="sidebar">
-    <div class="sidebar-section">Navigation</div>
-    <div class="sidebar-item active" data-page="scripts">
-      <span class="sidebar-item-icon">01</span> All Scripts
-      <span class="sidebar-badge" id="sideCount">0</span>
-    </div>
-    <div class="sidebar-item" data-page="templates">
-      <span class="sidebar-item-icon">02</span> Templates
-    </div>
-    <div class="sidebar-item" data-page="guide">
-      <span class="sidebar-item-icon">03</span> Guide
-    </div>
-    <div class="sidebar-item" data-page="settings">
-      <span class="sidebar-item-icon">04</span> Settings
-    </div>
-    <div class="sidebar-bottom">
-      <div class="sidebar-stat">
-        <span>Total scripts</span>
-        <span class="sidebar-stat-val" id="statTotal">0</span>
-      </div>
-      <div class="sidebar-stat">
-        <span>Active</span>
-        <span class="sidebar-stat-val" id="statActive">0</span>
-      </div>
-      <div class="sidebar-stat">
-        <span>Disabled</span>
-        <span class="sidebar-stat-val" id="statDisabled">0</span>
-      </div>
-    </div>
-  </div>
-
-  <!-- MAIN -->
-  <div class="main">
-
-    <!-- PAGE: SCRIPTS -->
-    <div class="page active" id="page-scripts">
-      <div class="page-header">
-        <div>
-          <div class="page-title">All Scripts</div>
-          <div class="page-subtitle">Manage and configure your custom scripts</div>
+    <main>
+      <section class="page" id="page-scripts" aria-labelledby="t-scripts">
+        <header class="page-head"><h1 id="t-scripts" tabindex="-1">Scripts</h1></header>
+        <div class="tools" id="scriptTools">
+          <div class="search"><i data-icon="search"></i><input type="search" class="field" id="searchInput" placeholder="Search name, address or description" aria-label="Search scripts" /></div>
+          <div class="seg" role="group" aria-label="Filter scripts">
+            <button type="button" class="filter-btn" data-filter="all">All <span id="n-all"></span></button>
+            <button type="button" class="filter-btn" data-filter="active">On <span id="n-active"></span></button>
+            <button type="button" class="filter-btn" data-filter="disabled">Off <span id="n-disabled"></span></button>
+          </div>
         </div>
-      </div>
+        <ul class="rows" id="scriptsGrid"></ul>
+      </section>
 
-      <div class="stats-row">
-        <div class="stat-card">
-          <div class="stat-num accent" id="st-total">0</div>
-          <div class="stat-label">Total Scripts</div>
+      <section class="page" id="page-ask" aria-labelledby="t-ask">
+        <header class="page-head"><h1 id="t-ask" tabindex="-1">Ask AI</h1>
+          <p>Say what you want. Injector adds everything an AI needs to write code that works here. You copy the prompt; nothing is sent for you.</p></header>
+        <div class="askgrid">
+          <form id="askForm" autocomplete="off">
+            <label class="wish-label" for="wish">What should the website do?</label>
+            <textarea id="wish" class="wish" rows="2" spellcheck="false" placeholder="Hide the recommended videos on the right"></textarea>
+            <div class="ideas" id="ideas" role="group" aria-label="Ideas"></div>
+
+            <h2>Which website?</h2>
+            <input class="field code-line" id="askPattern" placeholder="*.example.com" aria-label="Website address" spellcheck="false" />
+            <p class="hint" id="askPatternHint"></p>
+
+            <h2>Which part of the page?</h2>
+            <p class="hint" id="pickHelp">An AI cannot see the page. Point at the part you mean and its HTML goes into the prompt.</p>
+            <ul class="parts" id="parts"></ul>
+            <button class="btn" type="button" id="pickParts"><i data-icon="target"></i><span>Point at it on the page</span></button>
+
+            <label class="check api"><input type="checkbox" id="askApi" /><span>It needs to call an API or webhook</span></label>
+          </form>
+
+          <aside class="sheet" aria-label="Your prompt">
+            <div class="sheet-head"><h2>Your prompt</h2><span id="promptSize"></span></div>
+            <pre id="promptText" tabindex="0"></pre>
+            <p class="sheet-note" id="privacyNote" hidden>This includes text from the page. Read it before you share it.</p>
+            <button class="btn copy" type="button" id="copyPrompt"><i data-icon="copy"></i>Copy prompt</button>
+          </aside>
         </div>
-        <div class="stat-card">
-          <div class="stat-num success" id="st-active">0</div>
-          <div class="stat-label">Active</div>
+
+        <div class="answer">
+          <div><h2>Got the answer?</h2><p class="hint">Paste the whole reply. Injector finds the code in it.</p></div>
+          <textarea class="field code" id="answer" rows="4" spellcheck="false" aria-label="The AI’s answer" placeholder="// Name: Hide the sidebar"></textarea>
+          <button class="btn main" type="button" id="useAnswer">Make it a script</button>
         </div>
-        <div class="stat-card">
-          <div class="stat-num warn" id="st-domains">0</div>
-          <div class="stat-label">Domains</div>
-        </div>
-      </div>
+      </section>
 
-      <div class="toolbar">
-        <div class="search-wrap">
-          <span class="search-icon">⌕</span>
-          <input type="text" id="searchInput" class="search-input" placeholder="Search by name, pattern, description…">
-        </div>
-        <button class="filter-btn active" data-filter="all">All</button>
-        <button class="filter-btn" data-filter="active">Active</button>
-        <button class="filter-btn" data-filter="disabled">Disabled</button>
-      </div>
+      <section class="page" id="page-templates" aria-labelledby="t-templates">
+        <header class="page-head"><h1 id="t-templates" tabindex="-1">Templates</h1>
+          <p>Working scripts you can use as they are. Hiding ads and auto-scroll need no script at all: they are in the Injector popup.</p></header>
+        <ul class="templates" id="templatesGrid"></ul>
+      </section>
 
-      <div class="scripts-grid" id="scriptsGrid"></div>
-    </div>
-
-    <!-- PAGE: TEMPLATES -->
-    <div class="page" id="page-templates">
-      <div class="page-header">
-        <div>
-          <div class="page-title">Script Templates</div>
-          <div class="page-subtitle">6 maintained templates across 5 categories</div>
-        </div>
-      </div>
-
-      <!-- BUILT-IN FEATURES NOTICE -->
-      <div class="tpl-builtin-notice">
-        <div class="tpl-builtin-notice-icon">NOTE</div>
-        <div class="tpl-builtin-notice-body">
-          Some former templates are now <strong>built into the extension</strong> — no script needed:
-          <span class="tpl-builtin-pill">BUILT-IN Hide Elements</span> (with Ads / Cookies / Newsletter presets) and
-          <span class="tpl-builtin-pill">BUILT-IN Auto-Scroll</span> (with Smooth/Step/Loop modes). Open these from the popup tabs.
-        </div>
-      </div>
-
-      <!-- TOOLBAR -->
-      <div class="toolbar">
-        <div class="search-wrap">
-          <span class="search-icon">⌕</span>
-          <input type="text" id="tplSearch" class="search-input" placeholder="Search by name, description, category…">
-        </div>
-        <button class="filter-btn" id="tplClearSearch" style="display:none">Clear</button>
-      </div>
-
-      <!-- CATEGORY CHIPS -->
-      <div id="tplCategoryChips" style="display:flex;flex-wrap:wrap;gap:6px;margin-bottom:18px"></div>
-
-      <!-- RESULT COUNT -->
-      <div id="tplResultCount" style="font-size:12px;color:var(--muted);margin-bottom:14px"></div>
-
-      <div class="scripts-grid" id="templatesGrid"></div>
-    </div>
-
-    <!-- PAGE: GUIDE -->
-    <div class="page" id="page-guide">
-      <div class="page-header">
-        <div>
-          <div class="page-title">User Guide</div>
-          <div class="page-subtitle">Three ways to use Injector, from zero-code to ChatGPT-assisted</div>
-        </div>
-      </div>
-
-      <!-- SECURITY BANNER -->
-      <div class="sec-banner">
-        <div class="sec-banner-icon">WARNING</div>
-        <div>
-          <div class="sec-banner-title">Security Warning — Read Before Use</div>
-          <div class="sec-banner-body">
-            JavaScript scripts can <strong>read all content on the page</strong>, including passwords, cookies, and session data. Only run scripts from sources you trust.
+      <section class="page" id="page-guide" aria-labelledby="t-guide">
+        <header class="page-head"><h1 id="t-guide" tabindex="-1">Guide</h1></header>
+        <div class="guide">
+          <section>
+            <h2>Without a script</h2>
+            <p>Open any website and click the Injector icon. <strong>Hide</strong> removes ads, cookie banners or anything you can point at with a CSS selector. <strong>Scroll</strong> moves the page for you. Both are remembered for each site.</p>
+          </section>
+          <section>
+            <h2>From a template</h2>
+            <ol>
+              <li>Pick one in <button class="link" type="button" data-go="templates">Templates</button> and read its code if you like.</li>
+              <li>Say which website it should run on.</li>
+              <li>Switch it on, save, then reload that website.</li>
+            </ol>
+            <p>Some templates act once, such as saving images. Leave those off and press Run in the popup when you need them.</p>
+          </section>
+          <section>
+            <h2>Which pages it runs on</h2>
+            <table>
+              <thead><tr><th scope="col">Write this</th><th scope="col">To run on</th></tr></thead>
+              <tbody>
+                <tr><td><code>*.youtube.com</code></td><td>All of YouTube, with or without www</td></tr>
+                <tr><td><code>*.amazon.com/dp/*</code></td><td>Amazon product pages on www and other subdomains</td></tr>
+                <tr><td><code>https://docs.google.com/*</code></td><td>Everything on Google Docs</td></tr>
+                <tr><td><code>github.com/issues</code></td><td>Any address that contains this text</td></tr>
+                <tr><td><code>*</code></td><td>Every website. Use with care.</td></tr>
+              </tbody>
+            </table>
+          </section>
+          <section>
+            <h2>Let an AI write it</h2>
+            <p>Open <button class="link" type="button" data-go="ask">Ask AI</button>, say what you want, and point at the part of the page you mean. Copy the prompt into ChatGPT, Claude or Gemini, then paste the reply back.</p>
+          </section>
+          <section>
+            <h2>Calling an API or webhook</h2>
+            <p>In a script’s advanced options, choose the isolated world and list the addresses it may contact. Then call <code>Injector.request({ url, method, headers, body })</code>. This needs “Allow User Scripts”, which you turn on in <button class="link" type="button" data-go="settings">Settings</button>.</p>
+          </section>
+          <section>
+            <h2>If a script does nothing</h2>
             <ul>
-              <li><strong>Do NOT</strong> paste code shared by strangers on Discord, Telegram, Reddit, or social media</li>
-              <li><strong>Do NOT</strong> run scripts on banking, payment, or login pages</li>
-              <li><strong>Do</strong> ask ChatGPT to explain unfamiliar code before running it</li>
+              <li>Reload the website after saving.</li>
+              <li>Open the popup there. If the script is not listed, its address does not match.</li>
+              <li>Press Run. If something is wrong, the popup shows the error.</li>
+              <li>If the site’s security policy blocked it, turn on “Allow User Scripts” in Settings.</li>
             </ul>
+          </section>
+          <section class="care">
+            <h2>Stay safe</h2>
+            <p>A script can read and change everything on the pages it runs on, including what you type. It cannot read cookies marked <code>HttpOnly</code>.</p>
+            <ul>
+              <li>Do not paste code that strangers send you.</li>
+              <li>Keep scripts away from banking, payment and sign-in pages.</li>
+              <li>If you do not understand some code, ask an AI to explain it first.</li>
+            </ul>
+          </section>
+        </div>
+      </section>
+
+      <section class="page" id="page-settings" aria-labelledby="t-settings">
+        <header class="page-head"><h1 id="t-settings" tabindex="-1">Settings</h1></header>
+        <div class="settings">
+          <h2>Running scripts</h2>
+          <label class="setting"><span><strong>Run scripts automatically</strong><small>When off, scripts only run when you press Run in the popup.</small></span><input type="checkbox" class="switch" id="set-autorun" checked /></label>
+          <div class="setting"><span><strong>Allow User Scripts</strong><small id="usText">Needed for scripts that call an API, and for sites that block added scripts.</small></span><button class="btn" id="usBtn" type="button">Turn on</button></div>
+          <label class="setting"><span><strong>Detailed logs</strong><small>Write each step to the page’s DevTools console.</small></span><input type="checkbox" class="switch" id="set-debug" /></label>
+          <h2>Your data</h2>
+          <div class="setting"><span><strong>Export scripts</strong><small>Save all your scripts to one file.</small></span><button class="btn" id="set-export" type="button"><i data-icon="down"></i>Export</button></div>
+          <div class="setting"><span><strong>Import scripts</strong><small>Add scripts from an exported file.</small></span><button class="btn" id="set-import" type="button"><i data-icon="up"></i>Import</button></div>
+          <div class="setting"><span><strong>Delete all scripts</strong><small>This cannot be undone. Export first.</small></span><button class="btn danger" id="set-deleteAll" type="button">Delete all</button></div>
+          <h2>About</h2>
+          <div class="about">
+            <p><strong><a href="https://github.com/ThuanD/Injector" target="_blank" rel="noopener">Injector by ThuanD</a></strong></p>
+            <p>© 2025–2026 ThuanD. Free software under the <a href="https://github.com/ThuanD/Injector/blob/main/LICENSE" target="_blank" rel="noopener">GNU GPL 3.0</a> or later: you may share and change it under the same license, <a href="https://github.com/ThuanD/Injector/blob/main/NOTICE" target="_blank" rel="noopener">keeping this credit</a>. It comes with no warranty.</p>
           </div>
         </div>
-      </div>
+      </section>
+    </main>
 
-      <!-- HERO -->
-      <div class="guide-hero">
-        <div class="guide-hero-title">What can Injector do?</div>
-        <div class="guide-hero-sub">
-          Two built-in tools (<strong style="color:var(--warn)">Hide Elements</strong> and
-          <strong style="color:var(--warn)">Auto-Scroll</strong>) plus 6 maintained templates —
-          block popups, download images, save Douyin videos, back up local storage, call approved APIs or webhooks, and
-          much more, with <strong style="color:var(--accent)">no programming required</strong>.
-        </div>
-      </div>
-
-      <!-- SECTION 0: Built-in features (no script at all) -->
-      <div class="guide-section">
-        <div class="guide-section-title">00 / Built-in Features (No script at all)</div>
-        <div class="steps">
-          <div class="step">
-            <div class="step-num">1</div>
-            <div class="step-body">
-              <div class="step-title">Open the Injector popup → switch to the Hide or Scroll tab</div>
-              <div class="step-desc">
-                Click the Injector icon on your browser toolbar. Inside the popup you'll see three tabs:
-                <strong style="color:var(--text)">Scripts</strong>,
-                <strong style="color:var(--text)">Hide</strong>, and
-                <strong style="color:var(--text)">Scroll</strong>. The last two need no script — they're configurable directly.
-              </div>
-            </div>
-          </div>
-          <div class="step">
-            <div class="step-num">2</div>
-            <div class="step-body">
-              <div class="step-title">Hide tab — block ads, cookie banners, or any element</div>
-              <div class="step-desc">
-                Click the chips <code>🧹 Ads</code> / <code>🍪 Cookies</code> / <code>📧 Newsletter</code> for curated
-                presets, or <code>🖼 iframe</code> / <code>🎬 video</code> / <code>🔗 a</code> / <code>🖼 img</code> to hide by tag.
-                You can also type any CSS selector. Settings save per site automatically.
-              </div>
-            </div>
-          </div>
-          <div class="step">
-            <div class="step-num">3</div>
-            <div class="step-body">
-              <div class="step-title">Scroll tab — auto-scroll long pages</div>
-              <div class="step-desc">
-                Pick a mode (<code>Smooth</code>, <code>Step</code>, or <code>Loop</code>), set speed and direction, toggle
-                <strong style="color:var(--text)">Enable</strong>. A floating panel appears at the
-                <strong style="color:var(--text)">bottom-right of the page</strong>:
-                Use the <code>Start / Pause</code> control, and open <code>Settings</code> to tweak direction, mode, and speed
-                live without reopening the extension popup. Keyboard shortcuts also work (<code>ESC</code> stop, <code>R</code> reset).
-              </div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- SECTION 1: Dùng template -->
-      <div class="guide-section">
-        <div class="guide-section-title">01 / Ready Templates (Easiest for scripts)</div>
-        <div class="steps">
-          <div class="step">
-            <div class="step-num">1</div>
-            <div class="step-body">
-              <div class="step-title">Go to Templates Page</div>
-              <div class="step-desc">Click <strong style="color:var(--text)">Templates</strong> in the left sidebar. You'll see a list of ready-to-use scripts grouped by function.</div>
-              <div class="step-action">
-                <button class="step-btn" onclick="document.querySelector('[data-page=\'templates\']').click()">Go to Templates →</button>
-              </div>
-            </div>
-          </div>
-          <div class="step">
-            <div class="step-num">2</div>
-            <div class="step-body">
-              <div class="step-title">Preview, then Use Template</div>
-              <div class="step-desc">Select <strong style="color:var(--text)">Review code</strong> to inspect the code first (optional), then select <strong style="color:var(--text)">Use template</strong>. The script editor opens with the code already pre-filled.</div>
-            </div>
-          </div>
-          <div class="step">
-            <div class="step-num">3</div>
-            <div class="step-body">
-              <div class="step-title">Fill URL Pattern and Save</div>
-              <div class="step-desc">In the editor that just opened, the only field you need to fill is <strong style="color:var(--text)">URL Pattern</strong> — which pages this script should run on. Example: <code>*.amazon.com</code> or <code>*.youtube.com</code>. Press <strong style="color:var(--text)">＋ Add Script</strong> and you're done.</div>
-            </div>
-          </div>
-        </div>
-      </div>
-
-      <!-- SECTION 2: URL Pattern -->
-      <div class="guide-section">
-        <div class="guide-section-title">URL Pattern</div>
-        <div class="tip-box" style="margin-bottom:14px">
-          <div class="tip-box-icon">TIP</div>
-          <div>URL Pattern determines <strong>which pages</strong> the script will run on. Use <code>*</code> as a wildcard for anything. No need to enter exact URLs — just the domain is enough.</div>
-        </div>
-        <table class="pattern-table">
-          <thead>
-            <tr>
-              <th>Pattern you enter</th>
-              <th>Meaning</th>
-              <th>Example matching URLs</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr>
-              <td>*.youtube.com</td>
-              <td style="color:var(--text2)">All pages on YouTube</td>
-              <td style="color:var(--muted);font-size:11.5px">youtube.com/watch?v=...<br>www.youtube.com/shorts/...</td>
-            </tr>
-            <tr>
-              <td>*.amazon.com/dp/*</td>
-              <td style="color:var(--text2)">Only Amazon product pages</td>
-              <td style="color:var(--muted);font-size:11.5px">amazon.com/dp/B08N5WRWNW</td>
-            </tr>
-            <tr>
-              <td>https://docs.google.com/*</td>
-              <td style="color:var(--text2)">All Google Docs</td>
-              <td style="color:var(--muted);font-size:11.5px">docs.google.com/document/d/...</td>
-            </tr>
-            <tr>
-              <td>*.github.com</td>
-              <td style="color:var(--text2)">Entire GitHub</td>
-              <td style="color:var(--muted);font-size:11.5px">github.com, gist.github.com</td>
-            </tr>
-            <tr>
-              <td>*</td>
-              <td style="color:var(--text2)">Run on all websites</td>
-              <td style="color:var(--muted);font-size:11.5px">Any URL</td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-
-      <!-- SECTION 3: Ask AI -->
-      <div class="guide-section">
-        <div class="guide-section-title">02 / Ask ChatGPT or Gemini to Write a Script</div>
-        <div class="steps" style="margin-bottom:16px">
-          <div class="step">
-            <div class="step-num">1</div>
-            <div class="step-body">
-              <div class="step-title">Copy One of the Sample Prompts Below</div>
-              <div class="step-desc">Choose a prompt that matches what you want to do, press <strong style="color:var(--text)">Copy Prompt</strong>. Replace the part in brackets <code>[...]</code> with your description.</div>
-            </div>
-          </div>
-          <div class="step">
-            <div class="step-num">2</div>
-            <div class="step-body">
-              <div class="step-title">Paste into ChatGPT or Gemini and Send</div>
-              <div class="step-desc">Press <strong style="color:var(--text)">↗ Open ChatGPT</strong> to open a new tab. Paste the prompt and send. AI will return complete code.</div>
-            </div>
-          </div>
-          <div class="step">
-            <div class="step-num">3</div>
-            <div class="step-body">
-              <div class="step-title">Copy Code → Create New Script in Injector</div>
-              <div class="step-desc">Copy the code AI returns, come back here and press <strong style="color:var(--text)">＋ New Script</strong>, paste into the <strong style="color:var(--text)">JavaScript Code</strong> field, fill URL Pattern and save.</div>
-              <div class="step-action">
-                <button class="step-btn" onclick="window._om && window._om.openModal()">＋ Create New Script →</button>
-              </div>
-            </div>
-          </div>
-        </div>
-
-        <!-- Prompt cards -->
-        <div class="prompt-cards" id="promptCards"></div>
-      </div>
-
-      <!-- SECTION 4: Tips -->
-      <div class="guide-section">
-        <div class="guide-section-title">Pro Tips</div>
-        <div style="display:flex;flex-direction:column;gap:10px">
-          <div class="tip-box">
-            <div class="tip-box-icon">01</div>
-            <div><strong>Script not running?</strong> Try reloading the page after saving the script. Some pages need to reload for the extension to recognize them.</div>
-          </div>
-          <div class="tip-box">
-            <div class="tip-box-icon">02</div>
-            <div><strong>Quick test without reload:</strong> Open extension popup → find script → press <strong>▶ Run</strong> to test immediately without reloading the page.</div>
-          </div>
-          <div class="tip-box">
-            <div class="tip-box-icon">03</div>
-            <div><strong>Manage scripts later:</strong> Every script you save appears as a card on the <strong>All Scripts</strong> page. Use the toggle to enable/disable instantly, <strong>Edit</strong> to change URL pattern or code, <strong>View</strong> for a read-only look, <strong>Duplicate</strong> to copy, or <strong>Delete</strong> to remove.</div>
-          </div>
-          <div class="tip-box">
-            <div class="tip-box-icon">04</div>
-            <div><strong>Backup scripts:</strong> Go to <strong>Settings</strong> and choose <strong>Export JSON</strong> to save your scripts. Use <strong>Import</strong> to restore or transfer them to another device.</div>
-          </div>
-          <div class="tip-box">
-            <div class="tip-box-icon">05</div>
-            <div><strong>API requests and webhooks:</strong> Choose <strong>Isolated world (Injector API)</strong>, add each approved endpoint origin, then call <code>Injector.request({ url, method, headers, body })</code>. Telegram is one included example.</div>
-          </div>
-        </div>
-      </div>
-
-    </div><!-- /page-guide -->
-
-    <!-- PAGE: SETTINGS -->
-    <div class="page" id="page-settings">
-      <div class="page-header">
-        <div>
-          <div class="page-title">Settings</div>
-          <div class="page-subtitle">Extension preferences and configuration</div>
-        </div>
-      </div>
-      <div class="settings-grid">
-        <div class="settings-card">
-          <div class="settings-card-title">Execution</div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Auto-run scripts on page load</div>
-              <div class="setting-desc">Automatically execute matching scripts when a page loads</div>
-            </div>
-            <input type="checkbox" class="toggle2" id="set-autorun" checked>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Debug mode</div>
-              <div class="setting-desc">Show detailed execution logs in console</div>
-            </div>
-            <input type="checkbox" class="toggle2" id="set-debug">
-          </div>
-        </div>
-        <div class="settings-card">
-          <div class="settings-card-title">Data Management</div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Export all scripts</div>
-              <div class="setting-desc">Save scripts as a JSON backup file</div>
-            </div>
-            <button class="tb-btn" id="set-export">↓ Export JSON</button>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Import scripts</div>
-              <div class="setting-desc">Load scripts from a JSON backup file</div>
-            </div>
-            <button class="tb-btn" id="set-import">↑ Import JSON</button>
-          </div>
-          <div class="setting-row">
-            <div class="setting-info">
-              <div class="setting-name">Delete all scripts</div>
-              <div class="setting-desc" style="color:var(--danger)">Remove every saved script permanently</div>
-            </div>
-            <button class="tb-btn danger" id="set-deleteAll">Clear All</button>
-          </div>
-        </div>
-      </div>
-    </div>
-
-  </div><!-- /main -->
-</div><!-- /layout -->
-
-<div id="toast"></div>
-
-<script src="templates.js"></script>
-<script src="options.js"></script>
-</body>
+    <script src="shared.js"></script>
+    <script src="ui.js"></script>
+    <script src="templates.js"></script>
+    <script src="prompt.js"></script>
+    <script src="options.js"></script>
+  </body>
 </html>

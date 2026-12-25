@@ -1,0 +1,62 @@
+body { width: 380px; min-height: 320px; padding: 0 16px 16px; }
+/* The header is the status light: orange when Injector is acting on this site. */
+.head { display: flex; align-items: center; gap: 12px; margin: 0 -16px; padding: 18px 12px 18px 16px; background: var(--sunk); transition: background-color 0.25s; }
+.live .head { background: var(--accent); }
+.head-text { flex: 1; min-width: 0; }
+.head h1 { font: 500 23px/1.1 var(--display); letter-spacing: -0.04em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding-bottom: 2px; }
+.head p { font-size: 14px; line-height: 1.35; font-weight: 500; }
+.head .icon-btn:hover { background: rgba(13, 13, 13, 0.1); }
+
+.tabs { gap: 22px; margin-bottom: 14px; padding: 0; background: none; border-bottom: 1px solid var(--line); }
+.tabs .tab { flex: none; display: flex; align-items: center; gap: 7px; min-height: 48px; padding: 2px 0 0; background: none; box-shadow: none; font-size: 15px; color: var(--ink-2); border-bottom: 3px solid transparent; margin-bottom: -1px; }
+.tabs .tab:hover { background: none; color: var(--ink); }
+.tabs .tab.active { color: var(--ink); border-color: var(--ink); background: none; }
+.tab.on::after { content: ""; width: 10px; height: 8px; background: var(--accent); }
+
+.panel { display: none; }
+.panel.active { display: block; }
+.wide { width: 100%; }
+.pair { display: grid; grid-template-columns: 1fr auto; gap: 8px; }
+.pick { margin-bottom: 14px; }
+
+.search { margin-bottom: 8px; }
+.scripts { list-style: none; max-height: 330px; overflow-y: auto; margin: -6px -16px 14px; padding: 0 16px; scrollbar-width: thin; }
+.script { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 4px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.script:last-child { border-bottom: 0; }
+.script-name { font-weight: 600; line-height: 1.3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.script-sub { font-size: 13px; line-height: 1.35; color: var(--ink-2); overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow-wrap: anywhere; }
+.script-sub.error { color: var(--danger); }
+.script .switch { margin-left: 4px; }
+.run.busy .ic { animation: spin 0.8s linear infinite; }
+.run.done { background: var(--accent); }
+@keyframes spin { to { transform: rotate(1turn); } }
+
+.empty { padding: 18px 8px 20px; text-align: center; }
+.empty h2 { font: 500 20px/1.2 var(--display); }
+.empty p { margin: 4px 0 14px; color: var(--ink-2); }
+
+.onoff { display: flex; align-items: center; justify-content: space-between; gap: 14px; margin-bottom: 14px; cursor: pointer; }
+.onoff strong { display: block; font-weight: 600; }
+.onoff small { display: block; font-size: 13px; line-height: 1.35; color: var(--ink-2); }
+
+.chips { display: flex; flex-wrap: wrap; gap: 7px; }
+.chip { min-height: 34px; padding: 5px 13px; border: 0; background: var(--sunk); font-weight: 500; font-size: 14px; transition: background-color 0.15s; }
+.chip:hover { background: #cacac5; }
+.chip[aria-pressed="true"] { background: var(--ink); color: #fff; }
+.hiding .chip[aria-pressed="true"] { background: var(--accent); color: var(--ink); }
+.custom { margin-top: 14px; padding-top: 12px; border-top: 1px solid var(--line); }
+.custom summary { font-weight: 600; cursor: pointer; }
+.custom .field { margin-top: 10px; }
+.note { margin: 6px 0 10px; font-size: 13px; color: var(--ink-2); }
+.note.error { color: var(--danger); }
+
+#panel-autoscroll fieldset { margin-bottom: 12px; }
+legend, .speed { padding: 0; margin-bottom: 6px; font-weight: 600; }
+.speed { display: flex; justify-content: space-between; }
+.speed output { font-weight: 400; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+input[type="range"] { width: 100%; margin: 4px 0 8px; accent-color: var(--ink); }
+
+.blocked { padding: 22px 0 4px; }
+.blocked h2 { font: 500 23px/1.15 var(--display); }
+.blocked p { margin: 6px 0 18px; color: var(--ink-2); }
+.toast { bottom: 14px; width: max-content; font-size: 14px; }
