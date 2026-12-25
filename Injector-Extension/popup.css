@@ -31,3 +31,5 @@ main { padding-top: 14px; }
 .blocked h2 { font: 500 23px/1.15 var(--display); }
 .blocked p { margin: 6px 0 18px; color: var(--ink-2); }
 .toast { bottom: 14px; width: max-content; font-size: 14px; }
+
+.fix { margin-top: 3px; padding: 0; border: 0; background: none; font-size: 13px; font-weight: 600; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }

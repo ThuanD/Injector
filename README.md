@@ -2,7 +2,7 @@
 
 > Make any website behave. A free, open-source Chrome extension that runs scripts on the pages you choose: hide clutter, auto-scroll, or anything you can describe.
 
-![Version](https://img.shields.io/badge/version-2.4.0-ff6b1a?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.4.1-ff6b1a?style=flat-square)
 ![License](https://img.shields.io/badge/license-GPL--3.0-ff6b1a?style=flat-square)
 ![Manifest](https://img.shields.io/badge/manifest-v3-ff6b1a?style=flat-square)
 ![Price](https://img.shields.io/badge/price-free-ff6b1a?style=flat-square)
@@ -23,6 +23,7 @@
 - **Plain CSS works too**: paste CSS in the editor and Injector turns it into a script. Short starters cover a new look, dark colours, a button or a message
 - **Single-page apps**: scripts run again when the address changes without a page load
 - **Ready-made parts**: scripts can show a window with a form, a button, a message, a tooltip or a question with `Injector.ui`, without writing any CSS
+- **Mistakes found early**: the editor points at syntax errors while you type, without running the code
 - **More than a page can do**: with your permission for each script, call an API, keep private data, show notifications and save files
 - **Export and import**: keep all your scripts in one JSON file
 
@@ -75,6 +76,7 @@ Updating from 2.1.1? What you saved in the Hide and Scroll tabs becomes scripts 
 2. Say what you want, then select **Point at it on the page** and click the part you mean
 3. Copy the prompt into ChatGPT, Claude or Gemini. It can include text from the page, so read it first
 4. Paste the reply back and select **Make it a script**. Read the code before you save it
+5. If it does not work, select **Fix with AI** next to the error. The new prompt has the code, the error and the page; keys and passwords it recognises are left out
 
 ### URL Pattern
 

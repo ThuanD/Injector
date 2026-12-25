@@ -28,6 +28,7 @@ class OptionsManager {
     this.goTo(params.get("tab") || "scripts", false);
     if (params.get("tab") === "ask") this.askAbout(params);
     await this.load();
+    if (params.get("tab") === "ask" && params.get("fix")) this.startFix(params.get("fix"));
     const edit = params.get("edit");
     if (edit && this.scripts[edit]) this.openEditor({ id: edit });
     else if (params.get("action") === "add") {
@@ -216,6 +217,14 @@ class OptionsManager {
         <div class="row-where"><code title="${esc(s.pattern || id)}">${esc(s.pattern || id)}</code><span class="${failed ? "error" : ""}">${esc(when)}</span></div>
         <div class="row-do"><button class="btn small edit-btn" type="button">Edit</button>
           <button class="icon-btn more" type="button" title="More" aria-label="More for ${esc(s.name)}" aria-haspopup="menu" aria-expanded="false">${icon("more")}</button></div>`;
+      if (failed) {
+        const fix = document.createElement("button");
+        fix.type = "button";
+        fix.className = "link fix-btn";
+        fix.textContent = "Fix with AI";
+        fix.addEventListener("click", () => this.fixWithAI(id));
+        li.querySelector(".row-where").append(fix);
+      }
       li.querySelector(".switch").addEventListener("change", async (e) => {
         const res = await InjectorUI.send({ action: "toggleScript", scriptId: id, enabled: e.target.checked });
         if (res.error) InjectorUI.toast(res.error, "error");
@@ -225,6 +234,7 @@ class OptionsManager {
       more.addEventListener("click", () =>
         InjectorUI.menu(more, [
           { label: "Edit", icon: "edit", run: () => this.openEditor({ id }) },
+          { label: "Fix with AI", icon: "spark", run: () => this.fixWithAI(id) },
           { label: "View code", icon: "eye", run: () => this.viewCode(s.name, s.code) },
           { label: "Duplicate", icon: "copy", run: () => this.duplicate(id) },
           { label: "Delete", icon: "trash", danger: true, run: () => this.remove(id) },
@@ -283,13 +293,14 @@ class OptionsManager {
   }
 
   /* ── EDITOR ── one form for new, edit and template ── */
-  openEditor({ id = null, values = {}, template = null, fromAnswer = false } = {}) {
+  openEditor({ id = null, values = {}, template = null, fromAnswer = false, code = null } = {}) {
     const { esc, icon } = InjectorUI;
     const saved = id ? this.scripts[id] : null;
     const v = { pattern: "", name: "", description: "", code: "", ...template, ...values, ...saved };
     if (id) v.pattern = saved.pattern || id;
+    if (code) v.code = code; // a repaired version of a saved script
     const isolated = InjectorNeeds.isolated(v);
-    const title = id ? "Edit script" : template ? "New script from template" : fromAnswer ? "New script from your AI" : "New script";
+    const title = code ? "Check the repaired script" : id ? "Edit script" : template ? "New script from template" : fromAnswer ? "New script from your AI" : "New script";
 
     const starting = !id && !template && !fromAnswer;
 
@@ -310,7 +321,7 @@ class OptionsManager {
         <section class="stack">
           <h3 style="margin:0">What it does</h3>
           <div><label class="lab" for="f-name">Name ${must}</label><input class="field" id="f-name" required value="${esc(v.name)}" placeholder="Hide the sidebar" autocomplete="off"></div>
-          <div><label class="lab" for="f-code">JavaScript or CSS ${must}</label>${starting ? `<div class="starters" role="group" aria-label="Start with"><span>Start with</span>${InjectorStarters.map((s, i) => `<button type="button" data-starter="${i}">${esc(s.label)}</button>`).join("")}</div>` : ""}<textarea class="field code" id="f-code" required spellcheck="false" placeholder=".sidebar { display: none !important; }">${esc(v.code)}</textarea></div>
+          <div><label class="lab" for="f-code">JavaScript or CSS ${must}</label>${starting ? `<div class="starters" role="group" aria-label="Start with"><span>Start with</span>${InjectorStarters.map((s, i) => `<button type="button" data-starter="${i}">${esc(s.label)}</button>`).join("")}</div>` : ""}<textarea class="field code" id="f-code" required spellcheck="false" placeholder=".sidebar { display: none !important; }">${esc(v.code)}</textarea><p class="hint code-hint" id="codeHint" role="status"></p></div>
           <div><label class="lab" for="f-desc">Note to yourself (optional)</label><textarea class="field" id="f-desc" rows="2">${esc(v.description)}</textarea></div>
         </section>
         <details ${isolated ? "open" : ""}>
@@ -365,7 +376,26 @@ class OptionsManager {
       else f("apiHint").innerHTML = apiText;
     };
     f("f-context").addEventListener("change", hintApi);
+    // Mistakes show while typing, after a short pause.
+    let typing;
+    const checkCode = async () => {
+      const code = f("f-code").value;
+      const problem = await InjectorSyntax.check(code);
+      if (code !== f("f-code").value) return; // changed in the meantime
+      const hint = f("codeHint");
+      hint.classList.toggle("error", Boolean(problem));
+      hint.textContent = problem ? `Line ${problem.line}: ${problem.message}. ` : code.trim() ? "No syntax errors." : "";
+      if (!problem) return;
+      const show = document.createElement("button");
+      show.type = "button";
+      show.className = "link";
+      show.textContent = "Show me";
+      show.addEventListener("click", () => this.showLine(f("f-code"), problem.line));
+      hint.append(show);
+    };
     f("f-code").addEventListener("input", () => {
+      clearTimeout(typing);
+      typing = setTimeout(checkCode, 400);
       hintApi();
       // What the code asks for is ticked in there, so show it.
       if (InjectorNeeds.isolated({ code: read().code })) f("apiHint").closest("details").open = true;
@@ -390,6 +420,7 @@ class OptionsManager {
 
     // Closing by accident must not throw away code.
     const initial = JSON.stringify(read());
+    if (InjectorNeeds.isolated({ code: v.code })) f("apiHint").closest("details").open = true;
     const leave = async () => {
       // A pasted answer is still on the Ask AI page, so leaving loses nothing.
       const dirty = JSON.stringify(read()) !== initial;
@@ -415,7 +446,17 @@ class OptionsManager {
 
     document.body.appendChild(box);
     box.showModal();
+    checkCode();
     f(v.pattern ? (v.name ? "f-code" : "f-name") : "f-pattern").focus();
+  }
+
+  /** Select one line of a text field and bring it into view. */
+  showLine(field, line) {
+    const lines = field.value.split("\n");
+    const from = lines.slice(0, line - 1).join("\n").length + (line > 1 ? 1 : 0);
+    field.focus();
+    field.setSelectionRange(from, from + lines[line - 1].length);
+    field.scrollTop = Math.max(0, (line - 3) * parseFloat(getComputedStyle(field).lineHeight));
   }
 
   async save(box, f, id, data) {
@@ -456,6 +497,15 @@ class OptionsManager {
       missing.map(([, field, message]) => mark(field, message))[0].focus();
       return InjectorUI.toast(missing.length > 1 ? `${missing.length} things are missing` : missing[0][2], "error");
     }
+    const problem = await InjectorSyntax.check(f("f-code").value);
+    if (problem) {
+      const anyway = await InjectorUI.ask({
+        title: "This code has a mistake",
+        text: `Line ${problem.line}: ${problem.message}. It will not work until that is fixed.`,
+        yes: "Save anyway",
+      });
+      if (!anyway) return this.showLine(f("f-code"), problem.line);
+    }
     data.code = InjectorPrompt.asScript(data.code);
 
     const { endpoints, ...script } = data;
@@ -475,8 +525,33 @@ class OptionsManager {
       return fail("f-context", "Choose the isolated world to contact an API");
     }
     const uses = InjectorNeeds.of(script.code);
-    for (const [name, label] of Object.entries(InjectorNeeds.GRANTS)) {
-      if (uses.has(name) && !script.grants.includes(name)) return fail(`g-${name}`, `The code uses Injector.${name}. Tick “${label}” if you agree.`);
+    const asks = Object.entries(InjectorNeeds.GRANTS)
+      .filter(([name]) => uses.has(name) && !script.grants.includes(name))
+      .map(([name, label]) => mark(`g-${name}`, `The code uses Injector.${name}. Tick “${label}” if you agree.`));
+    if (uses.has("request") && !origins.size) {
+      const field = mark("f-endpoints", "The code calls an API. Say which addresses it may contact.");
+      const found = [...new Set([...script.code.matchAll(/https?:\/\/[a-z0-9-]+(?:\.[a-z0-9-]+)*(?::\d+)?/gi)].map((m) => m[0].toLowerCase()))];
+      // One button for each address, because a script can also hold ordinary links.
+      const buttons = found.filter((origin) => !origin.endsWith("//www.w3.org")).map((origin) => {
+        const add = document.createElement("button");
+        add.type = "button";
+        add.className = "btn small allow-btn";
+        add.textContent = `Allow ${origin}`;
+        add.addEventListener("click", () => {
+          field.value = [field.value.trim(), origin].filter(Boolean).join("\n");
+          const last = buttons.every((other) => other === add || !other.isConnected);
+          add.remove();
+          if (last) field.dispatchEvent(new Event("input"));
+          field.focus();
+        });
+        return add;
+      });
+      field.nextElementSibling.append(...buttons);
+      asks.push(field);
+    }
+    if (asks.length) {
+      asks[0].focus();
+      return InjectorUI.toast(asks.length > 1 ? "This script asks for permissions. Allow them if you agree." : "This script asks for a permission. Allow it if you agree.", "error");
     }
     const button = box.querySelector(".save-btn");
     button.disabled = true;
@@ -488,6 +563,7 @@ class OptionsManager {
     button.disabled = false;
     if (res.error) return InjectorUI.toast(`Could not save: ${res.error}`, "error");
     box.close();
+    if (id && this.ask.fix === id) this.stopFix();
     this.goTo("scripts", false);
     if (script.executionContext === "isolated" && !this.userScripts) return InjectorUI.toast("Saved. It needs “Allow User Scripts”: turn it on in Settings.");
     InjectorUI.toast(script.enabled ? "Saved. Reload the website to see it." : "Saved. It is off: switch it on, or press Run in the popup.");
@@ -516,7 +592,7 @@ class OptionsManager {
     this.ask = { parts: [], page: null, url: "", title: "" };
     const draw = () => this.drawPrompt();
     ["wish", "askPattern"].forEach((id) => this.$(id).addEventListener("input", draw));
-    this.$("askNeeds").addEventListener("change", draw);
+    this.$("fixStop").addEventListener("click", () => this.stopFix());
     this.$("askForm").addEventListener("submit", (e) => e.preventDefault());
 
     InjectorPrompt.IDEAS.forEach((idea) => {
@@ -533,18 +609,21 @@ class OptionsManager {
 
     this.$("pickParts").addEventListener("click", () => this.pickParts());
     this.$("copyPrompt").addEventListener("click", async () => {
-      if (!this.$("wish").value.trim()) {
+      if (!this.$("wish").value.trim() && !this.fixing()?.error) {
         this.$("wish").focus();
         return InjectorUI.toast("Say what you want first", "error");
       }
       await this.copy(this.promptText());
     });
     this.$("useAnswer").addEventListener("click", () => {
-      const { code, name } = InjectorPrompt.read(this.$("answer").value);
+      const { code: answered, name } = InjectorPrompt.read(this.$("answer").value);
+      const fix = this.fixing();
+      const code = fix ? InjectorPrompt.showSecrets(answered, fix.kept) : answered;
       if (!code) {
         this.$("answer").focus();
         return InjectorUI.toast("Paste the AI’s answer first", "error");
       }
+      if (fix) return this.openEditor({ id: this.ask.fix, code, fromAnswer: true });
       const wish = this.$("wish").value.trim();
       this.openEditor({
         values: {
@@ -552,8 +631,6 @@ class OptionsManager {
           name: name || wish.slice(0, 60),
           description: wish,
           pattern: this.$("askPattern").value.trim(),
-          executionContext: this.needs().length ? "isolated" : "main",
-          grants: this.needs().filter((name) => name in InjectorNeeds.GRANTS),
         },
         fromAnswer: true,
       });
@@ -570,11 +647,57 @@ class OptionsManager {
       this.$("askPattern").value = `*.${new URL(this.ask.url).hostname.replace(/^www\./, "")}`;
     } catch {}
     this.drawPrompt();
+    // Coming from the popup, the wish is the next thing to type.
+    this.$("wish").focus();
   }
 
-  /** What the user ticked under "It needs to". */
-  needs() {
-    return [...this.$("askNeeds").querySelectorAll("input:checked")].map((el) => el.value);
+  /** From a row in the list: the page is not known, only the address pattern. */
+  fixWithAI(id) {
+    Object.assign(this.ask, { page: null, url: "", title: "", parts: [] });
+    this.setAddress((params) => {
+      ["page", "url", "title"].forEach((key) => params.delete(key));
+      params.set("fix", id);
+    });
+    this.goTo("ask", false);
+    this.startFix(id);
+  }
+
+  startFix(id) {
+    const script = this.scripts[id];
+    if (!script) return this.stopFix();
+    this.ask.fix = id;
+    this.$("askPattern").value = script.pattern || id;
+    this.$("wish").value = this.$("answer").value = "";
+    this.drawFix();
+    this.$("wish").focus();
+  }
+
+  stopFix() {
+    this.ask.fix = null;
+    this.setAddress((params) => params.delete("fix"));
+    this.$("wish").value = this.$("answer").value = "";
+    this.drawFix();
+    this.$("wish").focus();
+  }
+
+  drawFix() {
+    const fix = this.fixing();
+    this.$("fixing").hidden = !fix;
+    this.$("ideas").hidden = Boolean(fix);
+    this.$("fixName").textContent = fix ? `Fixing “${fix.name}”` : "";
+    this.$("fixError").textContent = fix?.error || "";
+    this.$("wishLabel").textContent = fix ? (fix.error ? "Anything else that goes wrong? (optional)" : "What goes wrong?") : "What should the website do?";
+    this.$("wish").placeholder = fix ? "For example: the buttons do not appear" : "Type it here, in any language. For example: hide the recommended videos on the right";
+    this.drawPrompt();
+  }
+
+  /** The script that is being repaired, ready for the prompt. */
+  fixing() {
+    const script = this.ask.fix && this.scripts[this.ask.fix];
+    if (!script) return null;
+    const run = this.lastRun[this.ask.fix];
+    const { text, kept } = InjectorPrompt.hideSecrets(script.code);
+    return { name: script.name, about: script.description || "", code: text, kept, error: run?.status === "error" ? run.error : "" };
   }
 
   promptText() {
@@ -585,7 +708,7 @@ class OptionsManager {
       url: this.ask.url.split(/[?#]/)[0],
       title: this.ask.title,
       parts: this.ask.parts,
-      needs: this.needs(),
+      fix: this.fixing(),
     });
   }
 
@@ -603,8 +726,10 @@ class OptionsManager {
     this.$("promptSize").textContent = `${text.split(/\s+/).length} words`;
     const pattern = this.$("askPattern").value;
     this.$("askPatternHint").textContent = pattern ? InjectorMatch.describe(pattern) : "";
-    this.$("needsHint").hidden = !this.needs().length || this.userScripts;
-    this.$("privacyNote").hidden = this.ask.parts.length === 0;
+    const fix = this.fixing();
+    const inside = [this.ask.parts.length && "text from the page", fix && "your script"].filter(Boolean).join(" and ");
+    this.$("privacyNote").hidden = !inside;
+    this.$("privacyNote").textContent = `This includes ${inside}. ${fix?.kept.length ? "Keys and passwords we recognised are left out. " : ""}Read it before you share it.`;
     this.$("pickHelp").hidden = this.ask.parts.length > 0;
     this.$("pickParts").querySelector("span").textContent = this.ask.parts.length ? "Point at more" : "Point at it on the page";
 
@@ -668,7 +793,6 @@ class OptionsManager {
     const { userScripts } = await InjectorUI.send({ action: "getCapabilities" });
     this.userScripts = Boolean(userScripts);
     this.$("usBtn").hidden = this.userScripts;
-    this.$("needsHint").hidden = !this.needs().length || this.userScripts;
     this.$("usText").textContent = this.userScripts
       ? "On. Scripts can use what you allow them, and they also run on sites that block added scripts."
       : "Needed for scripts that call an API, keep data, notify you or save files, and for sites that block added scripts.";

@@ -45,6 +45,7 @@ function InjectorPageUI(key) {
     button:hover { background: #c5c5c0; }
     button:disabled { opacity: .55; cursor: progress; }
     .main, .main:hover { background: var(--accent); color: var(--on-accent); }
+    .small { min-height: 26px; padding: 2px 9px; font-size: 13px; }
     .danger, .danger:hover { background: #0d0d0d; color: #fff; }
     .x { min-height: 30px; padding: 0 8px; background: none; font-size: 20px; line-height: 1; }
     .buttons { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
@@ -210,10 +211,25 @@ function InjectorPageUI(key) {
     return handle;
   }
 
+  /** An element of the page, or a button made here. Says what is wrong if not. */
+  const elementOf = (given, what) => {
+    const el = made.get(given) || given;
+    if (el?.nodeType === 1) return el;
+    throw new Error(
+      el === null || el === undefined
+        ? `${what} got no element. The script looked for something that is not on this page, so its selector may be wrong.`
+        : `${what} needs one element of the page, not ${el.length === undefined ? "this" : "a list"}.`,
+    );
+  };
+  const made = new WeakMap();
+
   // ── Button, in a corner or next to something on the page ──
-  function button(label, run, { at, after } = {}) {
+  function button(label, run, options = {}) {
     if (typeof run !== "function") throw new Error("Injector.ui.button needs a function to run");
-    const el = make("button", { type: "button", className: "main" }, String(label));
+    const { at, small } = options;
+    // Without this, a wrong selector would quietly send the button to a corner.
+    const after = "after" in options ? elementOf(options.after, "Injector.ui.button, option after,") : null;
+    const el = make("button", { type: "button", className: small ? "main small" : "main" }, String(label));
     el.onclick = () => press(el, run, (message) => toast(message));
     let outer = el;
     if (after) {
@@ -226,10 +242,13 @@ function InjectorPageUI(key) {
       copyAccent(outer);
       after.after(outer);
     } else place(el, `button ${label}`, corner(at, "bottom-right"));
-    return {
+    const handle = {
+      element: el,
       label: (text) => { el.textContent = String(text); },
       remove: () => outer.remove(),
     };
+    made.set(handle, el);
+    return handle;
   }
 
   // ── Short message ──
@@ -256,8 +275,8 @@ function InjectorPageUI(key) {
   }
 
   // ── Tooltip. The text is on the element, so one listener serves them all ──
-  function tooltip(el, text) {
-    if (!el?.setAttribute) throw new Error("Injector.ui.tooltip needs an element of the page");
+  function tooltip(target, text) {
+    const el = elementOf(target, "Injector.ui.tooltip");
     layer();
     if (text === null || text === undefined || text === "") el.removeAttribute(TIP);
     else el.setAttribute(TIP, String(text));
@@ -268,7 +287,8 @@ function InjectorPageUI(key) {
     root.append(tip);
     let current = null;
     const show = (event) => {
-      const el = event.target?.closest?.(`[${TIP}]`) || null;
+      // The path also reaches into our own buttons, which are in shadow roots.
+      const el = event.composedPath().find((node) => node.nodeType === 1 && node.hasAttribute(TIP)) || null;
       if (el === current) return;
       current = el;
       tip.hidden = !el;

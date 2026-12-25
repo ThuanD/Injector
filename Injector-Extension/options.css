@@ -74,9 +74,9 @@ main { min-width: 0; padding: 36px clamp(20px, 4vw, 56px) 80px; }
 /* Ask AI */
 .askgrid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 0.92fr); gap: 44px; align-items: start; }
 .wish-label, .askgrid h2, .answer h2 { display: block; font: 600 18px/1.3 var(--display); }
-.wish { display: block; width: 100%; margin-top: 4px; padding: 10px 0 10px; border: 0; border-bottom: 3px solid var(--ink); background: none; resize: vertical; font: 600 clamp(26px, 2.8vw, 36px)/1.25 var(--display); letter-spacing: -0.025em; }
-.wish::placeholder { color: #6c6c68; }
-.wish:focus { outline: 0; border-color: var(--accent); }
+.wish { display: block; width: 100%; min-height: 116px; margin-top: 12px; padding: 14px 16px; border: 2px solid var(--ink); border-radius: 0; background: #f1f1ee; resize: vertical; font: 500 22px/1.35 var(--display); letter-spacing: -0.015em; }
+.wish::placeholder { color: #6c6c68; font-weight: 400; }
+.wish:focus { outline: 2px solid var(--accent); outline-offset: 0; }
 .ideas { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 30px; }
 .ideas button { padding: 6px 11px; border: 0; background: var(--sunk); font-size: 14px; text-align: left; }
 .ideas button:hover { background: #cacac5; }
@@ -86,8 +86,6 @@ main { min-width: 0; padding: 36px clamp(20px, 4vw, 56px) 80px; }
 .parts div { flex: 1; min-width: 0; }
 .parts strong, .parts code { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #pickHelp { margin-bottom: 10px; }
-.needs { display: grid; gap: 10px; margin-top: 30px; }
-.needs legend { margin-bottom: 12px; padding: 0; font-size: 19px; font-weight: 500; letter-spacing: -0.02em; }
 .grants { display: flex; flex-wrap: wrap; gap: 10px 26px; margin-top: 14px; }
 .sheet { position: sticky; top: 24px; display: flex; flex-direction: column; max-height: max(420px, calc(100vh - 270px)); padding: 22px; background: var(--ink); color: #fff; }
 .sheet-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
@@ -175,3 +173,11 @@ main { min-width: 0; padding: 36px clamp(20px, 4vw, 56px) 80px; }
 .side nav button { white-space: nowrap; }
 @media (max-width: 560px) { .templates { grid-template-columns: minmax(0, 1fr); } }
 .guide table + p { margin-top: 14px; }
+
+.fixing { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 26px; padding: 14px 16px; background: #d4d4cf; }
+.fixing[hidden] { display: none; }
+.fixing strong, .fixing span { display: block; overflow-wrap: anywhere; }
+.fixing .btn { flex: none; }
+.fix-btn { display: block; margin-top: 4px; font-size: 14px; }
+.allow-btn { display: block; max-width: 100%; margin-top: 8px; overflow-wrap: anywhere; white-space: normal; text-align: left; }
+.code-hint { min-height: 1.5em; }

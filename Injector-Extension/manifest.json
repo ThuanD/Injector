@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "Injector - Run your scripts on any website",
   "short_name": "Injector",
-  "version": "2.4.0",
+  "version": "2.4.1",
   "description": "User script manager. Hide parts of websites, auto-scroll, block pop-ups, and run your own JavaScript on the pages you choose.",
   "icons": {
     "16": "icons/icon16.png",
@@ -25,5 +25,11 @@
       "run_at": "document_start"
     }
   ],
-  "options_page": "options.html"
+  "options_page": "options.html",
+  "sandbox": {
+    "pages": ["check.html"]
+  },
+  "content_security_policy": {
+    "sandbox": "sandbox allow-scripts; default-src 'none'; script-src 'self' 'unsafe-inline'"
+  }
 }

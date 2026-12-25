@@ -76,6 +76,8 @@ jobs:
           - Auto-inject JavaScript on matching websites
           - 9 maintained script templates
           - AI-assisted script generation
+          - Fix with AI: a prompt with your script and its error
+          - The editor finds syntax errors while you type, without running the code
           - Injector.ui: ready-made windows, forms, buttons and messages for your scripts
           - Private storage, notifications and file downloads, allowed for each script
           - API requests and webhooks to the addresses you approve

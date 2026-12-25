@@ -49,8 +49,9 @@
           <p>Say what you want. Injector adds everything an AI needs to write code that works here. You copy the prompt; nothing is sent for you.</p></header>
         <div class="askgrid">
           <form id="askForm" autocomplete="off">
-            <label class="wish-label" for="wish">What should the website do?</label>
-            <textarea id="wish" class="wish" rows="2" spellcheck="false" placeholder="Hide the recommended videos on the right"></textarea>
+            <div class="fixing" id="fixing" hidden><p><strong id="fixName"></strong><span class="error" id="fixError"></span></p><button class="btn small" type="button" id="fixStop">Ask something new</button></div>
+            <label class="wish-label" for="wish" id="wishLabel">What should the website do?</label>
+            <textarea id="wish" class="wish" rows="3" spellcheck="false" placeholder="Type it here, in any language. For example: hide the recommended videos on the right"></textarea>
             <div class="ideas" id="ideas" role="group" aria-label="Ideas"></div>
 
             <h2>Which website?</h2>
@@ -62,20 +63,12 @@
             <ul class="parts" id="parts"></ul>
             <button class="btn" type="button" id="pickParts"><i data-icon="target"></i><span>Point at it on the page</span></button>
 
-            <fieldset class="needs" id="askNeeds">
-              <legend>Does it need more than the page?</legend>
-              <label class="check"><input type="checkbox" id="askApi" value="request" /><span>Call an API or webhook</span></label>
-              <label class="check"><input type="checkbox" value="store" /><span>Remember things the website cannot see</span></label>
-              <label class="check"><input type="checkbox" value="notify" /><span>Show notifications</span></label>
-              <label class="check"><input type="checkbox" value="download" /><span>Save files to your computer</span></label>
-              <p class="hint" id="needsHint" hidden>These need “Allow User Scripts”. Turn it on in <button class="link" type="button" data-go="settings">Settings</button>.</p>
-            </fieldset>
           </form>
 
           <aside class="sheet" aria-label="Your prompt">
             <div class="sheet-head"><h2>Your prompt</h2><span id="promptSize"></span></div>
             <pre id="promptText" tabindex="0"></pre>
-            <p class="sheet-note" id="privacyNote" hidden>This includes text from the page. Read it before you share it.</p>
+            <p class="sheet-note" id="privacyNote" hidden></p>
             <button class="btn copy" type="button" id="copyPrompt"><i data-icon="copy"></i>Copy prompt</button>
           </aside>
         </div>
@@ -148,7 +141,7 @@
             <ul>
               <li>Reload the website after saving.</li>
               <li>Open the popup there. If the script is not listed, its address does not match.</li>
-              <li>Press Run. If something is wrong, the popup shows the error.</li>
+              <li>Press Run. If something is wrong, the popup shows the error. <b>Fix with AI</b> writes a prompt with the code and the error.</li>
               <li>If the site’s security policy blocked it, turn on “Allow User Scripts” in Settings.</li>
             </ul>
           </section>
@@ -190,6 +183,7 @@
     <script src="templates.js"></script>
     <script src="prompt.js"></script>
     <script src="starters.js"></script>
+    <script src="syntax.js"></script>
     <script src="options.js"></script>
   </body>
 </html>

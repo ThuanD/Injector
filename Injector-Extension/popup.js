@@ -55,14 +55,17 @@ class PopupManager {
     this.$("templatesBtn").addEventListener("click", () =>
       this.openManager("?tab=templates&site=" + encodeURIComponent(this.host || "")),
     );
-    this.$("askBtn").addEventListener("click", () => {
-      const query = new URLSearchParams({ tab: "ask", page: this.tab.id, url: this.tab.url, title: this.tab.title || "" });
-      this.openManager("?" + query);
-    });
+    this.$("askBtn").addEventListener("click", () => this.askAI());
     this.$("searchInput").addEventListener("input", (e) => {
       this.query = e.target.value.trim().toLowerCase();
       this.drawScripts();
     });
+  }
+
+  /** The page goes along, so the user can point at parts of it. */
+  askAI(more = {}) {
+    const query = new URLSearchParams({ tab: "ask", page: this.tab.id, url: this.tab.url, title: this.tab.title || "", ...more });
+    this.openManager("?" + query);
   }
 
   async loadScripts() {
@@ -110,7 +113,7 @@ class PopupManager {
     li.className = "script";
     li.innerHTML = `
       <div><div class="script-name" title="${esc(script.name)}">${esc(script.name)}</div>
-        <div class="script-sub ${failed ? "error" : ""}" title="${esc(sub)}">${esc(sub)}</div></div>
+        <div class="script-sub ${failed ? "error" : ""}" title="${esc(sub)}">${esc(sub)}</div>${failed ? `<button class="link fix" type="button">Fix with AI</button>` : ""}</div>
       <button class="icon-btn run" type="button" title="Run now" aria-label="Run ${esc(script.name)} now">${icon("play")}</button>
       <button class="icon-btn more" type="button" title="More" aria-label="More for ${esc(script.name)}" aria-haspopup="menu" aria-expanded="false">${icon("more")}</button>
       <input type="checkbox" class="switch" aria-label="Run ${esc(script.name)} automatically" ${script.enabled !== false ? "checked" : ""}>`;
@@ -122,10 +125,13 @@ class PopupManager {
       InjectorUI.toast(toggle.checked ? "On. Reload the page or press Run." : "Off from the next page load");
     });
     li.querySelector(".run").addEventListener("click", (e) => this.run(script, e.currentTarget));
+    const fix = () => this.askAI({ fix: script.id });
+    li.querySelector(".fix")?.addEventListener("click", fix);
     const more = li.querySelector(".more");
     more.addEventListener("click", () =>
       InjectorUI.menu(more, [
         { label: "Edit", icon: "edit", run: () => this.openManager("?edit=" + encodeURIComponent(script.id)) },
+        { label: "Fix with AI", icon: "spark", run: fix },
         { label: "Delete", icon: "trash", danger: true, run: () => this.remove(script) },
       ]),
     );

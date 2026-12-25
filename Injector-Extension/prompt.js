@@ -65,34 +65,46 @@ const win = Injector.ui.panel({
 win.values(); win.set({ note: 'Hi' }); win.say('Saved'); win.close();
 
 // A floating button, or one right after an element of the page
-const btn = Injector.ui.button('Copy table', async () => {}, { at: 'bottom-right' }); // or { after: element }
-btn.label('Copied'); btn.remove();
+const btn = Injector.ui.button('Copy table', async () => {}, { at: 'bottom-right' }); // or { after: element, small: true }
+btn.label('Copied'); btn.remove(); // btn.element is the button itself
 
 Injector.ui.toast('Done.');           // or toast('Removed.', { button: 'Undo', run: () => {}, seconds: 8 })
-Injector.ui.tooltip(element, 'Text shown on hover'); // null removes it
+Injector.ui.tooltip(element, 'Text shown on hover'); // also takes btn; null as text removes it
 const yes = await Injector.ui.confirm({ title: 'Delete all?', text: 'You cannot undo this.', yes: 'Delete', danger: true });
 Injector.ui.accent('#0a7d5a');        // only if I ask for another colour`;
-  const DOCS = {
-    store: `// Kept for this script only, up to 1 MB. The website cannot read it.
+  const MORE_DOC = `// Call an API or webhook. Resolves to { ok, status, headers, data }; data is parsed JSON if possible.
+// It sends no cookies and cannot set User-Agent, Cookie, Origin or Referer. If the API needs one, say so.
+const { ok, data } = await Injector.request({ url: 'https://api.example.com/x', method: 'POST', headers: {}, body: {} });
+
+// Kept for this script only, up to 1 MB. The website cannot read it.
 await Injector.store.get('notes', []); // the second value is used when there is nothing yet
 await Injector.store.set('notes', [{ text: 'Hi' }]); // anything JSON can hold
-await Injector.store.remove('notes');`,
-    notify: `// A notification of the computer, at most 10 a minute. A click on it opens this tab.
-await Injector.notify({ title: 'Back in stock', message: 'Blue shoes, size 42' });`,
-    download: `// Saves to the Downloads folder. Works for files that fetch cannot read.
+await Injector.store.remove('notes');
+
+// A notification of the computer, at most 10 a minute. A click on it opens this tab.
+await Injector.notify({ title: 'Back in stock', message: 'Blue shoes, size 42' });
+
+// Saves to the Downloads folder. Works for files that fetch cannot read.
 await Injector.download({ url: image.src, filename: 'photo.jpg' });
-await Injector.download({ text: 'a,b\\n1,2', filename: 'table.csv' });`,
-  };
+await Injector.download({ text: 'a,b\\n1,2', filename: 'table.csv' });`;
 
   /**
    * @param {{wish: string, url?: string, pattern?: string, title?: string,
-   *          parts?: {selector: string, inside: string, html: string}[], needs?: ("request"|"store"|"notify"|"download")[]}} input
+   *          parts?: {selector: string, inside: string, html: string}[],
+   *          fix?: {name: string, about?: string, code: string, error?: string}}} input  fix: a script that has to be repaired
    */
-  function build({ wish, url = "", pattern = "", title = "", parts = [], needs = [] }) {
-    const api = needs.includes("request");
+  function build({ wish, url = "", pattern = "", title = "", parts = [], fix = null }) {
     const out = [];
-    out.push("Write one JavaScript user script for my browser. It is run by Injector, a Chrome extension that adds my script to pages I choose.");
-    out.push(`## What I want\n${wish.trim() || "[describe what the website should do]"}`);
+    if (fix) {
+      out.push("Repair one of my JavaScript user scripts. It is run by Injector, a Chrome extension that adds my script to pages I choose.");
+      out.push(`## What goes wrong\n${wish.trim() || (fix.error ? "It stops with the error below." : "[describe what happens, and what should happen]")}`);
+      if (fix.error) out.push(`## Error\n${fix.error}`);
+      out.push(`## What the script is for\n${[fix.name, fix.about].filter(Boolean).join("\n")}`);
+      out.push(`## The script now\n\`\`\`js\n${fix.code}\n\`\`\``);
+    } else {
+      out.push("Write one JavaScript user script for my browser. It is run by Injector, a Chrome extension that adds my script to pages I choose.");
+      out.push(`## What I want\n${wish.trim() || "[describe what the website should do]"}`);
+    }
 
     const where = [];
     if (pattern) where.push(`- Runs on: ${pattern}`);
@@ -128,34 +140,53 @@ await Injector.download({ text: 'a,b\\n1,2', filename: 'table.csv' });`,
       "Put anything I may want to change in constants at the top, each with a short comment.",
       "Some sites block innerHTML. Create elements with document.createElement and textContent.",
       "For anything visible, such as a button, a window or a message, use the Injector.ui functions below instead of building your own. If they cannot do it, use a shadow root with its own sheet in root.adoptedStyleSheets.",
-      needs.includes("store")
-        ? "To remember something between visits, use Injector.store, described below."
-        : "To remember something between visits, use localStorage with a key that starts with the script’s ID.",
+      "To remember something between visits, use localStorage with a key that starts with the script’s ID. Use Injector.store instead if the website should not see it, or if the script uses request, notify or download anyway.",
       "injectorRun.manual is true when I pressed Run in the extension, and false when the script started by itself. Use it if pressing Run should do something, such as open a panel again. Check it before the line that stops a second run.",
-      `A script cannot: work inside an embedded frame from another website, run before the page’s own code, run while no tab is open, or read HttpOnly cookies.${needs.includes("download") ? "" : " It also cannot save a file whose server refuses scripts, unless I tick “Save files to your computer” in Injector and ask again."}${needs.includes("notify") ? "" : " For notifications I have to tick “Show notifications” there."} Sound only plays after I have clicked on the page. If the request needs one of these, say so and offer the closest thing that works.`,
+      "A script cannot: work inside an embedded frame from another website, run before the page’s own code, run while no tab is open, or read HttpOnly cookies. Sound only plays after I have clicked on the page. If the request needs one of these, say so and offer the closest thing that works.",
       "Do not use GM_ functions or chrome.* APIs; they do not exist here.",
     ];
-    if (needs.length) {
-      rules.push("This script runs in an isolated world: it can read and change the DOM, but it cannot see the page’s own JavaScript variables or functions.");
-    }
-    if (api) {
-      rules.push(
-        "To call an API, use await Injector.request({ url, method, headers, body }). It resolves to { ok, status, headers, data }. Do not use fetch or XMLHttpRequest for this.",
-        "Injector.request cannot set User-Agent, Cookie, Origin or Referer, and it sends no cookies. If the API needs one of those, say so.",
-        "List the addresses the script calls in a comment, such as https://api.example.com. I have to approve each one.",
-        "Never write a real key or token into the code. Leave a clearly named constant for me to fill in.",
-      );
-    } else {
-      rules.push(
-        "Do not call other websites with fetch; most sites block it. If the request needs an API or webhook, tell me to tick “Call an API or webhook” in Injector and ask again.",
-      );
-    }
+    rules.push(
+      "Do not call other websites with fetch or XMLHttpRequest; most sites block it. Use Injector.request, and write the address of the API in full in the code: I approve each address once.",
+      "Never write a real key or token into the code. Leave a clearly named constant for me to fill in.",
+    );
     out.push(`## Rules\n${rules.map((r) => `- ${r}`).join("\n")}`);
-    out.push(`## Ready-made functions\nInjector gives the script these. Do not define or import them.\n\`\`\`js\n${[UI_DOC, ...needs.map((name) => DOCS[name]).filter(Boolean)].join("\n\n")}\n\`\`\`\nThey throw an Error with a readable message when something goes wrong. An error inside a panel button is shown in the panel by itself. A panel or button with the same name replaces the earlier one.`);
+    out.push(`## Ready-made functions
+Injector gives the script these. Do not define or import them. The CSS of the page does not reach these parts, so do not write any for them.
+\`\`\`js
+${UI_DOC}
+\`\`\`
+They throw an Error with a readable message when something goes wrong, for example when querySelector found nothing and you pass null. Check that first, and use forEach for lists. An error inside a panel button is shown in the panel by itself. A panel or button with the same name replaces the earlier one.`);
+    out.push(`## Functions that reach outside the page
+Use these when the request needs them, and only then. I do not have to turn anything on before you write the code: Injector asks me for permission when I save it.
+\`\`\`js
+${MORE_DOC}
+\`\`\`
+A script that uses any of them runs in an isolated world: it can read and change the DOM, but it cannot see the page’s own JavaScript variables or functions.`);
+    if (fix) {
+      out.push("## Answer format\nFirst one sentence about the cause. If you cannot be sure without seeing the page, say which part of the page I should point at. Then the whole script in one JavaScript code block, not only the lines that changed. Fix only what is broken: keep my settings, the first line and everything that works. Leave text such as [SECRET 1] exactly as it is.");
+      return out.join("\n\n");
+    }
     out.push(`## Skeleton\nStart from this and replace the example parts:\n\`\`\`js\n${SKELETON}\n\`\`\``);
     out.push("## Answer format\nOne JavaScript code block and nothing else, with the CSS inside it. Its first line is a comment with a short name for the script:\n// Name: Hide the sidebar");
     return out.join("\n\n");
   }
+
+  /**
+   * Keys and passwords in a script are not for an AI. Each one is swapped for a
+   * placeholder, and put back in the answer.
+   */
+  function hideSecrets(code) {
+    const kept = [];
+    const text = String(code).replace(
+      /(\b\w*(?:token|secret|password|passwd|api_?key|auth)\w*["']?\s*[:=]\s*)(["'`])((?:(?!\2)[^\\\n]|\\.){6,})\2/gi,
+      (all, before, quote, value) => {
+        kept.push(value);
+        return `${before}${quote}[SECRET ${kept.length}]${quote}`;
+      },
+    );
+    return { text, kept };
+  }
+  const showSecrets = (code, kept) => code.replace(/\[SECRET (\d+)\]/g, (all, n) => kept[n - 1] ?? all);
 
   /** CSS on its own cannot run, so put it in a script that adds it to the page. */
   function styleScript(css) {
@@ -201,5 +232,5 @@ ${text}
     return { code, name };
   }
 
-  return { IDEAS, SKELETON, build, read, asScript };
+  return { IDEAS, SKELETON, build, read, asScript, hideSecrets, showSecrets };
 })();
