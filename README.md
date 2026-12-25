@@ -1,6 +1,6 @@
 # <img src="Injector-Extension/icons/icon128.png" width="36" alt=""> Injector
 
-> Make any website behave. A free, open-source Chrome extension that hides clutter, auto-scrolls and runs your own scripts on the pages you choose.
+> Make any website behave. A free, open-source Chrome extension that runs scripts on the pages you choose: hide clutter, auto-scroll, or anything you can describe.
 
 ![Version](https://img.shields.io/badge/version-2.2.0-ff6b1a?style=flat-square)
 ![License](https://img.shields.io/badge/license-GPL--3.0-ff6b1a?style=flat-square)
@@ -11,18 +11,16 @@
 
 ## Introduction
 
-**Injector** is a free, open-source Chrome extension and user script manager. It changes the websites you visit. Switch on the built-in tools, start from a template, or write your own JavaScript.
+**Injector** is a free, open-source Chrome extension and user script manager. It changes the websites you visit. Start from a template, let an AI write a script, or write your own JavaScript. Until you add one, it changes nothing.
 
 🌐 **Try it on the landing page:** [injector.thuandv.top](https://injector.thuandv.top)
 
 ## Features
 
-- **Hide**: remove ads, cookie banners, newsletter pop-ups or anything you can select with CSS, per site
-- **Auto-scroll**: smooth, step or loop, with controls on the page. Press Esc to pause
 - **Your scripts**: run JavaScript automatically on the addresses you choose
-- **6 templates**: block new windows, download images, save Douyin videos, back up and restore local storage, send a Telegram message
+- **8 templates**: hide ads, cookie banners or anything you point at, auto-scroll, block new windows, download images, ambient light for YouTube, save Douyin videos, back up and restore local storage, send a Telegram message
 - **Ask AI**: say what you want, point at the part of the page you mean, and copy a complete prompt for ChatGPT, Claude or Gemini. Injector sends nothing itself
-- **Point to hide**: click anything on a page to hide it there for good
+- **Plain CSS works too**: paste CSS in the editor and Injector turns it into a script. Short starters cover a new look, dark colours, a button or a message
 - **Single-page apps**: scripts run again when the address changes without a page load
 - **API requests**: isolated scripts can call the endpoints you approve through `Injector.request()`
 - **Export and import**: keep all your scripts in one JSON file
@@ -59,16 +57,16 @@ The Injector icon will appear on your toolbar — installation complete.
 
 ## Usage Guide
 
-### Without a script
-
-Open a website, click the Injector icon, and use the **Hide** or **Scroll** tab.
-
 ### From a template
 
-1. Open the script manager from the popup and go to **Templates**
-2. Select **Use template** and enter the website address, for example `*.youtube.com`
+1. Open a website, click the Injector icon and select **Use a template**
+2. Pick one. The address of that website is already filled in, for example `*.youtube.com`
 3. Switch on **Run automatically**, or leave it off and press **Run** in the popup when you need it
 4. Save, then reload the website
+
+**Hide Elements** opens a window on the page where you choose what to hide, point at things or type CSS selectors. It opens by itself on your first visit. Later, press **Run** in the popup or Alt+Shift+H on the page.
+
+Updating from 2.1.1? What you saved in the Hide and Scroll tabs becomes scripts by itself.
 
 ### With AI
 

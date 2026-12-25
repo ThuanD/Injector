@@ -5,12 +5,13 @@ class OptionsManager {
     this.lastRun = {};
     this.filter = "all";
     this.query = "";
+    this.picked = null; // a Set of ids while selecting several
+    this.shown = [];
     InjectorUI.paintIcons();
     document.getElementById("version").textContent = `Version ${chrome.runtime.getManifest().version}`;
     this.setupNav();
     this.setupList();
     this.setupSettings();
-    this.drawTemplates();
     this.setupAsk();
     this.start();
   }
@@ -21,17 +22,26 @@ class OptionsManager {
 
   async start() {
     const params = new URLSearchParams(location.search);
+    // Opened from the popup: templates start with that website filled in.
+    this.site = (params.get("site") || "").replace(/^www\./, "");
+    this.drawTemplates();
     this.goTo(params.get("tab") || "scripts", false);
     if (params.get("tab") === "ask") this.askAbout(params);
     await this.load();
     const edit = params.get("edit");
     if (edit && this.scripts[edit]) this.openEditor({ id: edit });
     else if (params.get("action") === "add") {
-      const site = (params.get("site") || "").replace(/^www\./, "");
-      this.openEditor({ values: { pattern: site ? `*.${site}` : "" } });
+      this.openEditor({ values: { pattern: this.site ? `*.${this.site}` : "" } });
     }
     // A reload should not open the editor again.
-    if (params.has("edit") || params.has("action")) history.replaceState(null, "", location.pathname);
+    this.setAddress((now) => ["edit", "action"].forEach((key) => now.delete(key)));
+  }
+
+  /** Change the query of this page without loading it again. */
+  setAddress(change) {
+    const params = new URLSearchParams(location.search);
+    change(params);
+    history.replaceState(null, "", location.pathname + (params.size ? `?${params}` : ""));
   }
 
   /* ── NAVIGATION ── */
@@ -51,6 +61,8 @@ class OptionsManager {
     });
     document.querySelectorAll(".page").forEach((p) => p.classList.toggle("active", p.id === `page-${page}`));
     window.scrollTo(0, 0);
+    // A reload stays on this page.
+    this.setAddress((params) => params.set("tab", page));
     if (focus) this.$(`t-${page}`).focus();
   }
 
@@ -66,6 +78,54 @@ class OptionsManager {
         this.drawList();
       }),
     );
+    this.$("selectBtn").addEventListener("click", () => {
+      this.pickSeveral(true);
+      this.$("pickAll").focus();
+    });
+    this.$("pickCancel").addEventListener("click", () => {
+      this.pickSeveral(false);
+      this.$("selectBtn").focus();
+    });
+    this.$("pickAll").addEventListener("change", (e) => {
+      this.picked = new Set(e.target.checked ? this.shown : []);
+      this.drawList();
+    });
+    this.$("pickExport").addEventListener("click", () => this.exportScripts([...this.picked]));
+    this.$("pickDelete").addEventListener("click", () => this.removePicked());
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape" && this.picked && e.target !== this.$("searchInput") && !document.querySelector("dialog[open]")) this.pickSeveral(false);
+    });
+  }
+
+  pickSeveral(on) {
+    this.picked = on ? new Set() : null;
+    this.drawList();
+  }
+
+  drawPicked() {
+    const n = this.picked?.size || 0;
+    this.$("pickedBar").hidden = !this.picked;
+    this.$("selectBtn").hidden = Boolean(this.picked);
+    this.$("pickCount").textContent = n ? `${n} selected` : "Select all";
+    this.$("pickAll").checked = n > 0 && n === this.shown.length;
+    this.$("pickAll").indeterminate = n > 0 && n < this.shown.length;
+    this.$("pickExport").disabled = this.$("pickDelete").disabled = !n;
+  }
+
+  async removePicked() {
+    const ids = [...this.picked];
+    const names = ids.slice(0, 5).map((id) => `“${this.scripts[id].name}”`).join(", ");
+    const yes = await InjectorUI.ask({
+      title: ids.length === 1 ? "Delete this script?" : `Delete ${ids.length} scripts?`,
+      text: `${names}${ids.length > 5 ? ` and ${ids.length - 5} more` : ""} will be gone for good. Export them first if you might need them.`,
+      yes: "Delete",
+      danger: true,
+    });
+    if (!yes) return;
+    const res = await InjectorUI.send({ action: "deleteScripts", scriptIds: ids });
+    if (res.error) return InjectorUI.toast(res.error, "error");
+    this.pickSeveral(false);
+    InjectorUI.toast(`Deleted ${res.count} ${res.count === 1 ? "script" : "scripts"}`);
   }
 
   async load() {
@@ -94,6 +154,12 @@ class OptionsManager {
       return `${s.name} ${s.pattern || id} ${s.description || ""}`.toLowerCase().includes(this.query);
     });
 
+    // Only what you can see can be selected, so nothing hidden gets deleted.
+    this.shown = shown.map(([id]) => id);
+    if (!all.length) this.picked = null;
+    if (this.picked) this.picked = new Set(this.shown.filter((id) => this.picked.has(id)));
+    this.drawPicked();
+
     const list = this.$("scriptsGrid");
     list.replaceChildren();
     if (!shown.length) {
@@ -101,8 +167,8 @@ class OptionsManager {
       li.className = "empty";
       li.innerHTML = all.length
         ? `<h2>Nothing matches</h2><p>Try another word or show all scripts.</p><div><button class="btn" type="button" data-do="reset">Show all</button></div>`
-        : `${InjectorUI.picture("localStorageRestore")}<h2>Add your first script</h2>
-           <p>Take a ready-made template, or write your own. To hide ads or auto-scroll, just click the Injector icon on any website.</p>
+        : `${InjectorUI.picture("empty")}<h2>Add your first script</h2>
+           <p>Take a ready-made template, ask an AI, or write your own. Injector changes nothing until you do.</p>
            <div><button class="btn main" type="button" data-do="templates">Browse templates</button><button class="btn" type="button" data-do="new">Write a script</button></div>`;
       const act = {
         reset: () => {
@@ -125,6 +191,25 @@ class OptionsManager {
       const when = failed ? `Last run failed: ${run.error || "unknown error"}` : run ? `Last ran ${day(run.at)}` : "Not run yet";
       const li = document.createElement("li");
       li.className = `row${isOn(s) ? "" : " is-off"}`;
+      if (this.picked) {
+        const has = this.picked.has(id);
+        li.classList.add("can-pick");
+        li.classList.toggle("is-picked", has);
+        li.innerHTML = `
+        <input type="checkbox" class="pick" aria-label="Select ${esc(s.name)}" ${has ? "checked" : ""}>
+        <div><div class="row-name">${esc(s.name)}</div>${s.description ? `<div class="row-desc">${esc(s.description)}</div>` : ""}</div>
+        <div class="row-where"><code title="${esc(s.pattern || id)}">${esc(s.pattern || id)}</code><span class="${failed ? "error" : ""}">${esc(when)}</span></div>`;
+        const box = li.querySelector(".pick");
+        li.addEventListener("click", (e) => {
+          if (e.target !== box) box.checked = !box.checked;
+          if (box.checked) this.picked.add(id);
+          else this.picked.delete(id);
+          li.classList.toggle("is-picked", box.checked);
+          this.drawPicked();
+        });
+        list.appendChild(li);
+        return;
+      }
       li.innerHTML = `
         <input type="checkbox" class="switch" aria-label="Run ${esc(s.name)} automatically" ${isOn(s) ? "checked" : ""}>
         <div><div class="row-name">${esc(s.name)}</div>${s.description ? `<div class="row-desc">${esc(s.description)}</div>` : ""}</div>
@@ -206,26 +291,30 @@ class OptionsManager {
     const isolated = v.executionContext === "isolated";
     const title = id ? "Edit script" : template ? "New script from template" : fromAnswer ? "New script from your AI" : "New script";
 
+    const starting = !id && !template && !fromAnswer;
+
+    const must = `<span class="must" aria-hidden="true">*</span>`;
     const box = document.createElement("dialog");
     box.className = "editor";
     box.innerHTML = `<form novalidate>
       <div class="editor-head"><h2>${title}</h2><button class="icon-btn" type="button" data-cancel aria-label="Close">${icon("close")}</button></div>
       <div class="editor-body">
+        <p class="must-note">${must} Required</p>
         <section>
           <h3>Where it runs</h3>
-          <label class="lab" for="f-pattern">Website address</label>
-          <input class="field code-line" id="f-pattern" value="${esc(v.pattern)}" placeholder="*.example.com" spellcheck="false" autocomplete="off" aria-describedby="patternHint">
+          <label class="lab" for="f-pattern">Website address ${must}</label>
+          <input class="field code-line" id="f-pattern" required value="${esc(v.pattern)}" placeholder="*.example.com" spellcheck="false" autocomplete="off" aria-describedby="patternHint">
           <p class="hint" id="patternHint"></p>
-          <div class="try"><input class="field" id="f-try" type="url" placeholder="Paste a page address to check it" aria-label="Page address to check" spellcheck="false" autocomplete="off"><output class="verdict" id="verdict" for="f-try f-pattern">Not checked</output></div>
+          <details class="test"><summary>Test an address</summary><p class="hint">Paste a link to see whether the script would run there. This is not saved.</p><div class="try"><input class="field" id="f-try" type="url" placeholder="https://www.example.com/page" aria-label="Page address to check" spellcheck="false" autocomplete="off"><output class="verdict" id="verdict" for="f-try f-pattern">Not checked</output></div></details>
         </section>
         <section class="stack">
           <h3 style="margin:0">What it does</h3>
-          <div><label class="lab" for="f-name">Name</label><input class="field" id="f-name" value="${esc(v.name)}" placeholder="Hide the sidebar" autocomplete="off"></div>
-          <div><label class="lab" for="f-code">JavaScript</label><textarea class="field code" id="f-code" spellcheck="false" placeholder="document.querySelector('.sidebar').remove();">${esc(v.code)}</textarea></div>
+          <div><label class="lab" for="f-name">Name ${must}</label><input class="field" id="f-name" required value="${esc(v.name)}" placeholder="Hide the sidebar" autocomplete="off"></div>
+          <div><label class="lab" for="f-code">JavaScript or CSS ${must}</label>${starting ? `<div class="starters" role="group" aria-label="Start with"><span>Start with</span>${InjectorStarters.map((s, i) => `<button type="button" data-starter="${i}">${esc(s.label)}</button>`).join("")}</div>` : ""}<textarea class="field code" id="f-code" required spellcheck="false" placeholder=".sidebar { display: none !important; }">${esc(v.code)}</textarea></div>
           <div><label class="lab" for="f-desc">Note to yourself (optional)</label><textarea class="field" id="f-desc" rows="2">${esc(v.description)}</textarea></div>
         </section>
         <details ${isolated ? "open" : ""}>
-          <summary>Advanced: calling an API</summary>
+          <summary>Advanced: calling an API (optional)</summary>
           <div class="two">
             <div><label class="lab" for="f-context">Runs in</label><select class="field" id="f-context">
               <option value="main">The page (default)</option><option value="isolated" ${isolated ? "selected" : ""}>Isolated world, with Injector.request</option></select></div>
@@ -233,7 +322,7 @@ class OptionsManager {
           </div>
           <p class="hint" id="apiHint">Isolated scripts can still change the page. They can also call <code>Injector.request({ url, method, headers, body })</code> for the addresses you list.</p>
         </details>
-        <label class="check"><input type="checkbox" id="secConfirm"><span>I trust this code. It can read and change everything on the pages above.${template && !template.verified ? " This template has not been tested one by one, so read it first." : ""}</span></label>
+        <label class="check"><input type="checkbox" id="secConfirm" required><span>${must} I trust this code. It can read and change everything on the pages above.${template && !template.verified ? " This template has not been tested one by one, so read it first." : ""}</span></label>
       </div>
       <div class="editor-foot">
         <label class="check"><input type="checkbox" class="switch" id="f-enabled" ${(id && saved.enabled !== false) ? "checked" : ""}><span>Run automatically</span></label>
@@ -274,6 +363,22 @@ class OptionsManager {
     f("f-context").addEventListener("change", hintApi);
     hintApi();
 
+    box.querySelectorAll("[data-starter]").forEach((b) =>
+      b.addEventListener("click", async () => {
+        const starter = InjectorStarters[b.dataset.starter];
+        const { code, name } = read();
+        const own = code && !InjectorStarters.some((s) => s.code === code);
+        if (own && !(await InjectorUI.ask({ title: "Replace your code?", text: `“${starter.label}” takes the place of what you wrote.`, yes: "Replace" }))) return;
+        f("f-code").value = starter.code;
+        if (!name || InjectorStarters.some((s) => s.name === name)) f("f-name").value = starter.name;
+        f("f-code").dispatchEvent(new Event("input"));
+        f("f-name").dispatchEvent(new Event("input"));
+        f("f-code").focus();
+        f("f-code").setSelectionRange(0, 0);
+        f("f-code").scrollTop = 0;
+      }),
+    );
+
     // Closing by accident must not throw away code.
     const initial = JSON.stringify(read());
     const leave = async () => {
@@ -305,17 +410,44 @@ class OptionsManager {
   }
 
   async save(box, f, id, data) {
-    const fail = (field, message) => {
-      box.querySelectorAll(".wrong").forEach((el) => el.classList.remove("wrong"));
+    box.querySelectorAll(".problem").forEach((el) => el.remove());
+    box.querySelectorAll(".wrong").forEach((el) => {
+      el.classList.remove("wrong");
+      el.removeAttribute("aria-invalid");
+    });
+    /** Say what is wrong right under the field, until it is changed. */
+    const mark = (field, message) => {
       const el = f(field);
+      const note = document.createElement("p");
+      note.className = "hint error problem";
+      note.textContent = message;
+      (el.closest(".check") || el).after(note);
       el.classList.add("wrong");
+      el.setAttribute("aria-invalid", "true");
       if (el.closest("details")) el.closest("details").open = true;
-      el.focus();
+      const clear = () => {
+        note.remove();
+        el.classList.remove("wrong");
+        el.removeAttribute("aria-invalid");
+      };
+      ["input", "change"].forEach((name) => el.addEventListener(name, clear, { once: true }));
+      return el;
+    };
+    const fail = (field, message) => {
+      mark(field, message).focus();
       InjectorUI.toast(message, "error");
     };
-    if (!data.pattern) return fail("f-pattern", "Say which website it should run on");
-    if (!data.name) return fail("f-name", "Give the script a name");
-    if (!data.code) return fail("f-code", "Add some JavaScript");
+    const missing = [
+      [!data.pattern, "f-pattern", "Say which website it should run on"],
+      [!data.name, "f-name", "Give the script a name"],
+      [!data.code, "f-code", "Add some JavaScript or CSS"],
+      [!f("secConfirm").checked, "secConfirm", "Confirm that you trust this code"],
+    ].filter(([empty]) => empty);
+    if (missing.length) {
+      missing.map(([, field, message]) => mark(field, message))[0].focus();
+      return InjectorUI.toast(missing.length > 1 ? `${missing.length} things are missing` : missing[0][2], "error");
+    }
+    data.code = InjectorPrompt.asScript(data.code);
 
     const { endpoints, ...script } = data;
     const origins = new Set();
@@ -332,7 +464,6 @@ class OptionsManager {
     if (origins.size && script.executionContext !== "isolated") {
       return fail("f-context", "Choose the isolated world to contact an API");
     }
-    if (!f("secConfirm").checked) return fail("secConfirm", "Confirm that you trust this code");
 
     const button = box.querySelector(".save-btn");
     button.disabled = true;
@@ -351,12 +482,15 @@ class OptionsManager {
   /* ── TEMPLATES ── */
   drawTemplates() {
     const list = this.$("templatesGrid");
-    Object.entries(SCRIPT_TEMPLATES).forEach(([key, tpl]) => {
+    // Made for the website you came from? Then it goes first.
+    const fits = (tpl) => Boolean(this.site && tpl.site && InjectorMatch.matches(`https://${this.site}/`, tpl.site));
+    const all = Object.entries(SCRIPT_TEMPLATES);
+    [...all.filter(([, t]) => fits(t)), ...all.filter(([, t]) => !fits(t))].forEach(([key, tpl]) => {
       const li = document.createElement("li");
       li.className = "template";
-      li.innerHTML = `<div class="template-pic">${InjectorUI.picture(key)}</div><h2>${InjectorUI.esc(tpl.name)}</h2><p>${InjectorUI.esc(tpl.description)}</p>
+      li.innerHTML = `<div class="template-pic">${InjectorUI.picture(key)}${fits(tpl) ? "<span>For this site</span>" : ""}</div><h2>${InjectorUI.esc(tpl.name)}</h2><p>${InjectorUI.esc(tpl.description)}</p>
         <div><button class="btn small use-tpl" type="button">Use template</button><button class="btn small quiet preview-tpl" type="button">View code</button></div>`;
-      const use = () => this.openEditor({ template: tpl, values: key === "douyinVideoSaver" ? { pattern: "*.douyin.com" } : {} });
+      const use = () => this.openEditor({ template: tpl, values: { pattern: tpl.site ? tpl.site : this.site ? `*.${this.site}` : "" } });
       li.querySelector(".use-tpl").addEventListener("click", use);
       li.querySelector(".preview-tpl").addEventListener("click", () => this.viewCode(tpl.name, tpl.code, use));
       list.appendChild(li);
@@ -532,9 +666,9 @@ class OptionsManager {
     if (go) chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` });
   }
 
-  exportScripts() {
-    if (!Object.keys(this.scripts).length) return InjectorUI.toast("There are no scripts to export");
-    const url = URL.createObjectURL(new Blob([JSON.stringify(this.scripts, null, 2)], { type: "application/json" }));
+  exportScripts(ids = Object.keys(this.scripts)) {
+    if (!ids.length) return InjectorUI.toast("There are no scripts to export");
+    const url = URL.createObjectURL(new Blob([JSON.stringify(Object.fromEntries(ids.map((id) => [id, this.scripts[id]])), null, 2)], { type: "application/json" }));
     const a = document.createElement("a");
     a.href = url;
     a.download = `injector-${new Date().toISOString().slice(0, 10)}.json`;

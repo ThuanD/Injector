@@ -33,6 +33,13 @@
             <button type="button" class="filter-btn" data-filter="active">On <span id="n-active"></span></button>
             <button type="button" class="filter-btn" data-filter="disabled">Off <span id="n-disabled"></span></button>
           </div>
+          <button class="btn" type="button" id="selectBtn">Select</button>
+        </div>
+        <div class="picked" id="pickedBar" role="group" aria-label="Selected scripts" hidden>
+          <label><input type="checkbox" id="pickAll" /><span id="pickCount" role="status"></span></label>
+          <button class="btn" type="button" id="pickExport"><i data-icon="down"></i>Export</button>
+          <button class="btn danger" type="button" id="pickDelete"><i data-icon="trash"></i>Delete</button>
+          <button class="btn" type="button" id="pickCancel">Cancel</button>
         </div>
         <ul class="rows" id="scriptsGrid"></ul>
       </section>
@@ -75,17 +82,14 @@
 
       <section class="page" id="page-templates" aria-labelledby="t-templates">
         <header class="page-head"><h1 id="t-templates" tabindex="-1">Templates</h1>
-          <p>Working scripts you can use as they are. Hiding ads and auto-scroll need no script at all: they are in the Injector popup.</p></header>
+          <p>Working scripts you can use as they are. Pick one, say which website, switch it on. <a href="https://injector.thuandv.top/templates/" target="_blank" rel="noopener">The newest versions are on the website</a>.</p></header>
         <ul class="templates" id="templatesGrid"></ul>
       </section>
 
       <section class="page" id="page-guide" aria-labelledby="t-guide">
-        <header class="page-head"><h1 id="t-guide" tabindex="-1">Guide</h1></header>
+        <header class="page-head"><h1 id="t-guide" tabindex="-1">Guide</h1>
+          <p>The short version. <a href="https://injector.thuandv.top/#guides" target="_blank" rel="noopener">Longer guides are on the website</a>.</p></header>
         <div class="guide">
-          <section>
-            <h2>Without a script</h2>
-            <p>Open any website and click the Injector icon. <strong>Hide</strong> removes ads, cookie banners or anything you can point at with a CSS selector. <strong>Scroll</strong> moves the page for you. Both are remembered for each site.</p>
-          </section>
           <section>
             <h2>From a template</h2>
             <ol>
@@ -93,6 +97,7 @@
               <li>Say which website it should run on.</li>
               <li>Switch it on, save, then reload that website.</li>
             </ol>
+            <p><strong>Hide Elements</strong> opens its window on your first visit. To change what is hidden later, press Run in the popup or Alt+Shift+H on the page.</p>
             <p>Some templates act once, such as saving images. Leave those off and press Run in the popup when you need them.</p>
           </section>
           <section>
@@ -140,19 +145,20 @@
       <section class="page" id="page-settings" aria-labelledby="t-settings">
         <header class="page-head"><h1 id="t-settings" tabindex="-1">Settings</h1></header>
         <div class="settings">
-          <h2>Running scripts</h2>
+          <section><h2>Running scripts</h2>
           <label class="setting"><span><strong>Run scripts automatically</strong><small>When off, scripts only run when you press Run in the popup.</small></span><input type="checkbox" class="switch" id="set-autorun" checked /></label>
           <div class="setting"><span><strong>Allow User Scripts</strong><small id="usText">Needed for scripts that call an API, and for sites that block added scripts.</small></span><button class="btn" id="usBtn" type="button">Turn on</button></div>
           <label class="setting"><span><strong>Detailed logs</strong><small>Write each step to the page’s DevTools console.</small></span><input type="checkbox" class="switch" id="set-debug" /></label>
-          <h2>Your data</h2>
+          </section><section><h2>Your data</h2>
           <div class="setting"><span><strong>Export scripts</strong><small>Save all your scripts to one file.</small></span><button class="btn" id="set-export" type="button"><i data-icon="down"></i>Export</button></div>
           <div class="setting"><span><strong>Import scripts</strong><small>Add scripts from an exported file.</small></span><button class="btn" id="set-import" type="button"><i data-icon="up"></i>Import</button></div>
           <div class="setting"><span><strong>Delete all scripts</strong><small>This cannot be undone. Export first.</small></span><button class="btn danger" id="set-deleteAll" type="button">Delete all</button></div>
-          <h2>About</h2>
+          </section><section><h2>About</h2>
           <div class="about">
             <p><strong><a href="https://github.com/ThuanD/Injector" target="_blank" rel="noopener">Injector by ThuanD</a></strong></p>
+            <p><a href="https://injector.thuandv.top/" target="_blank" rel="noopener">Website</a> · <a href="https://injector.thuandv.top/templates/" target="_blank" rel="noopener">Templates</a> · <a href="https://github.com/ThuanD/Injector/issues" target="_blank" rel="noopener">Report a problem</a></p>
             <p>© 2025–2026 ThuanD. Free software under the <a href="https://github.com/ThuanD/Injector/blob/main/LICENSE" target="_blank" rel="noopener">GNU GPL 3.0</a> or later: you may share and change it under the same license, <a href="https://github.com/ThuanD/Injector/blob/main/NOTICE" target="_blank" rel="noopener">keeping this credit</a>. It comes with no warranty.</p>
-          </div>
+          </div></section>
         </div>
       </section>
     </main>
@@ -161,6 +167,7 @@
     <script src="ui.js"></script>
     <script src="templates.js"></script>
     <script src="prompt.js"></script>
+    <script src="starters.js"></script>
     <script src="options.js"></script>
   </body>
 </html>

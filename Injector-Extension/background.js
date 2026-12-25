@@ -1,3 +1,17 @@
+importScripts("shared.js", "templates.js");
+
+/** What the "Ads" button of 2.1.1 saved. */
+const OLD_ADS = [
+  '[id*="ad-"]', '[id*="-ad"]', '[id*="_ad"]',
+  '[id*="ads"]', '[id*="banner"]', '[id*="popup"]',
+  '[class*="advert"]', '[class*="ads-"]', '[class*="-ads"]',
+  '[class*="ad-container"]', '[class*="ad-wrapper"]',
+  '[class*="banner-ads"]', '[class*="sponsored"]',
+  '[class*="promo-banner"]', '[class*="sticky-ad"]',
+  '[data-ad]', '[data-ad-slot]', '[data-google-query-id]',
+  "ins.adsbygoogle",
+];
+
 /**
  * BackgroundScriptManager - Main background script for the Injector Chrome extension
  *
@@ -19,6 +33,7 @@ class BackgroundScriptManager {
     this.MAX_LOGS = 100;
     this.queue = Promise.resolve();
     this.manualRuns = new Set();
+    this.ready = this.moveOldTools();
     this.init();
   }
 
@@ -90,27 +105,69 @@ class BackgroundScriptManager {
       if (!userScripts) {
         await chrome.storage.local.set({
           userScripts: {},
-          hiddenSettings: {},
-          autoScrollSettings: {},
           settings: { autoRun: true, debugMode: false },
         });
-      } else {
-        // Ensure hiddenSettings exists for legacy updates
-        const { hiddenSettings } =
-          await chrome.storage.local.get("hiddenSettings");
-        if (!hiddenSettings) {
-          await chrome.storage.local.set({ hiddenSettings: {} });
-        }
-
-        // Ensure autoScrollSettings exists for legacy updates
-        const { autoScrollSettings } =
-          await chrome.storage.local.get("autoScrollSettings");
-        if (!autoScrollSettings) {
-          await chrome.storage.local.set({ autoScrollSettings: {} });
-        }
       }
     } catch (error) {
       console.error("❌ Failed to initialize storage:", error);
+    }
+  }
+
+  /**
+   * Up to 2.1.1 hiding and scrolling were built in and stored per site. They
+   * are templates now, so what was saved becomes ordinary scripts.
+   */
+  async moveOldTools() {
+    try {
+      const old = await chrome.storage.local.get(["hiddenSettings", "autoScrollSettings"]);
+      if (!old.hiddenSettings && !old.autoScrollSettings) return;
+      const now = Date.now();
+      // The old tools worked on one exact host, "*.host" also covers its subdomains.
+      const only = (host) => `if (location.hostname !== ${JSON.stringify(host)}) return;`;
+      await this.updateStorage("userScripts", (scripts) => {
+        const add = (id, script) => {
+          scripts[id] = { ...script, createdAt: now, updatedAt: now };
+        };
+        for (const [host, saved] of Object.entries(old.hiddenSettings || {})) {
+          const selectors = InjectorMatch.splitSelectors(saved?.selectors);
+          if (!selectors.length) continue;
+          // The "Ads" button of 2.1.1 used another list; the template has a better one.
+          const ads = OLD_ADS.every((selector) => selectors.includes(selector));
+          const own = ads ? selectors.filter((selector) => !OLD_ADS.includes(selector)) : selectors;
+          add(`hide_${host}`, {
+            name: `Hide Elements on ${host}`,
+            description: "Moved from the Hide tab of an earlier version.",
+            pattern: `*.${host}`,
+            enabled: Boolean(saved.enabled),
+            code: SCRIPT_TEMPLATES.hideElements.code
+              .replace("'use strict';", () => `'use strict';\n  ${only(host)}`)
+              .replace("kinds: ['ads', 'cookies', 'newsletters']", ads ? "kinds: ['ads']" : "kinds: []")
+              .replace("own: ''", () => `own: ${JSON.stringify(own.join(",\n"))}`)
+              .replace("openFirst: true", "openFirst: false"),
+          });
+        }
+        for (const [host, saved] of Object.entries(old.autoScrollSettings || {})) {
+          if (!saved?.enabled) continue;
+          const number = (value, fallback) => (Number(value) > 0 ? Number(value) : fallback);
+          const mode = ["smooth", "step", "loop"].includes(saved.mode) ? saved.mode : "smooth";
+          const template = SCRIPT_TEMPLATES.autoScroll;
+          add(`scroll_${host}`, {
+            name: `Auto-scroll on ${host}`,
+            description: "Moved from the Scroll tab of an earlier version.",
+            pattern: `*.${host}`,
+            enabled: true,
+            code: template.code
+              .replace("'use strict';", `'use strict';\n  ${only(host)}`)
+              .replace("mode: 'smooth'", `mode: '${mode}'`)
+              .replace("direction: 'down'", `direction: '${saved.dir === "up" ? "up" : "down"}'`)
+              .replace("speed: 120", `speed: ${number(saved.speed, 120)}`)
+              .replace("step: 200", `step: ${number(saved.stepPx, 200)}`),
+          });
+        }
+      });
+      await chrome.storage.local.remove(["hiddenSettings", "autoScrollSettings"]);
+    } catch (error) {
+      console.error("Could not move the old Hide and Scroll settings:", error);
     }
   }
 
@@ -124,6 +181,7 @@ class BackgroundScriptManager {
    */
   async handleMessage(request, sender, sendResponse) {
     try {
+      await this.ready;
       switch (request.action) {
         case "getScripts":
           await this.getScripts(sendResponse);
@@ -159,10 +217,25 @@ class BackgroundScriptManager {
           sendResponse(await this.runScript(tabId, request.scriptId, Boolean(request.manual)));
           break;
         }
+        case "deleteScripts": {
+          const ids = Array.isArray(request.scriptIds) ? request.scriptIds : [];
+          const count = await this.updateStorage("userScripts", (scripts) => {
+            const found = ids.filter((id) => Object.hasOwn(scripts, id));
+            found.forEach((id) => delete scripts[id]);
+            return found.length;
+          });
+          if (count) this.addLog(`Scripts deleted: ${count}`, "delete");
+          sendResponse({ success: true, count });
+          break;
+        }
         case "deleteAllScripts":
           await this.updateStorage("userScripts", (scripts) => {
             Object.keys(scripts).forEach((id) => delete scripts[id]);
           });
+          sendResponse({ success: true });
+          break;
+        case "openSettings":
+          await chrome.tabs.create({ url: chrome.runtime.getURL("options.html?tab=settings") });
           sendResponse({ success: true });
           break;
         case "getCapabilities":
@@ -177,26 +250,6 @@ class BackgroundScriptManager {
           break;
         case "getLogs":
           sendResponse({ logs: this.logs });
-          break;
-        case "getHiddenSettings":
-          await this.getHiddenSettings(request.hostname, sendResponse);
-          break;
-        case "saveHiddenSettings":
-          await this.saveHiddenSettings(
-            request.hostname,
-            request.settings,
-            sendResponse,
-          );
-          break;
-        case "getAutoScrollSettings":
-          await this.getAutoScrollSettings(request.hostname, sendResponse);
-          break;
-        case "saveAutoScrollSettings":
-          await this.saveAutoScrollSettings(
-            request.hostname,
-            request.settings,
-            sendResponse,
-          );
           break;
         case "networkRequest":
           await this.makeNetworkRequest(
@@ -312,13 +365,13 @@ class BackgroundScriptManager {
     try {
       this.setupUserScripts();
       if (this.userScriptsReady()) {
-        outcome = await this.runWithUserScripts(tabId, scriptId, script);
+        outcome = await this.runWithUserScripts(tabId, scriptId, script, manual);
       } else if (script.executionContext === "isolated") {
         outcome = {
           error: "API scripts need “Allow User Scripts”. Turn it on in Injector → Settings.",
         };
       } else {
-        outcome = await this.runWithScriptTag(tabId, script);
+        outcome = await this.runWithScriptTag(tabId, script, manual);
       }
     } catch (error) {
       outcome = { error: error.message };
@@ -333,7 +386,7 @@ class BackgroundScriptManager {
     return outcome.error ? { error: outcome.error } : { success: true };
   }
 
-  async runWithUserScripts(tabId, scriptId, script) {
+  async runWithUserScripts(tabId, scriptId, script, manual) {
     const isolated = script.executionContext === "isolated";
     // The API object only exists in the isolated world, so the page can
     // neither see the request nor call it.
@@ -347,9 +400,9 @@ class BackgroundScriptManager {
     const code = `(() => {
       try {
         ${api}
-        (function () {
+        (function (injectorRun) {
 ${script.code}
-        }).call(window);
+        }).call(window, { manual: ${Boolean(manual)} });
         return { ok: true };
       } catch (error) {
         console.error("[Injector] " + ${JSON.stringify(String(script.name))} + ":", error);
@@ -373,17 +426,17 @@ ${script.code}
    * Default path: add the code to the page as a script element. The page's own
    * Content Security Policy applies, so a strict site can still refuse it.
    */
-  async runWithScriptTag(tabId, script) {
+  async runWithScriptTag(tabId, script, manual) {
     const [frame] = await chrome.scripting.executeScript({
       target: { tabId },
       world: "MAIN",
-      args: [script.code, String(script.name)],
-      func: async (userCode, name) => {
+      args: [script.code, String(script.name), Boolean(manual)],
+      func: async (userCode, name, manual) => {
         const key = "__injector_" + Math.random().toString(36).slice(2);
         const code = `window[${JSON.stringify(key)}] = "started";
-(function () { try { (function () {
+(function () { try { (function (injectorRun) {
 ${userCode}
-}).call(window); window[${JSON.stringify(key)}] = "ok"; } catch (error) {
+}).call(window, { manual: ${manual} }); window[${JSON.stringify(key)}] = "ok"; } catch (error) {
   window[${JSON.stringify(key)}] = "error:" + ((error && error.message) || error);
   console.error("[Injector] " + ${JSON.stringify(name)} + ":", error);
 } })();`;
@@ -447,45 +500,76 @@ ${userCode}
     });
 
     if (frame?.result?.blocked) {
-      await this.showBlockedNotice(tabId, script);
+      await this.showBlockedNotice(tabId, script, manual);
       return { error: "This site's security policy blocked the script" };
     }
     return frame?.result || { error: "The page did not answer" };
   }
 
-  /** Tell the user, on the page, that the site refused the script. */
-  async showBlockedNotice(tabId, script) {
+  /**
+   * Tell the user, on the page, that the site refused the script. After Run it
+   * takes the middle of the screen. A script that starts by itself only gets a
+   * corner, or it would cover the page on every visit.
+   */
+  async showBlockedNotice(tabId, script, manual) {
     await chrome.scripting.executeScript({
       target: { tabId },
-      args: [script.code, String(script.name)],
-      func: (code, name) => {
+      args: [script.code, String(script.name), Boolean(manual)],
+      func: (code, name, central) => {
         const id = "injector-csp-warning";
-        if (document.getElementById(id)) return;
+        const old = document.getElementById(id);
+        if (old && !central) return;
+        old?.remove();
         const host = document.createElement("div");
         host.id = id;
-        host.style.cssText = "all:initial;position:fixed;top:16px;right:16px;z-index:2147483647";
+        host.style.cssText = `all:initial;position:fixed;z-index:2147483647;${central ? "inset:0" : "left:16px;bottom:16px"}`;
         const root = host.attachShadow({ mode: "open" });
         root.innerHTML = `
           <style>
+            .shade { position: fixed; inset: 0; display: grid; place-items: center; background: rgba(13, 13, 13, .55); }
+            .shade section { width: min(440px, calc(100vw - 32px)); padding: 26px; font-size: 16px; }
+            .shade strong { margin-bottom: 8px; font-size: 21px; line-height: 1.25; }
+            .shade p { margin-bottom: 20px; }
+            .shade button { font-size: 15px; padding: 11px 16px; }
+            /* The popup covers the top right; in a small window stay below it. */
+            @media (max-width: 1240px) { .shade { place-items: end center; padding-bottom: 24px; } }
             section { width: min(340px, calc(100vw - 32px)); box-sizing: border-box; padding: 16px;
               background: #e4e4e1; color: #0d0d0d; border: 1.5px solid #0d0d0d; border-radius: 0; font: 14px/1.5 system-ui, sans-serif; }
             strong { display: block; font-size: 15px; margin-bottom: 4px; }
             p { margin: 0 0 12px; color: #4a4a47; }
-            div { display: flex; gap: 8px; }
+            .do { display: flex; flex-wrap: wrap; gap: 8px; }
             button { font: 600 13px system-ui, sans-serif; padding: 9px 14px; border-radius: 0;
               border: 1.5px solid #0d0d0d; background: transparent; color: #0d0d0d; cursor: pointer; }
             button.main { background: #ff6b1a; }
             button:focus-visible { outline: 2px solid #0d0d0d; outline-offset: 2px; }
           </style>
-          <section role="alert">
-            <strong></strong>
-            <p>Its security policy blocks added scripts. Turn on “Allow User Scripts” in Injector → Settings,
-              or copy the code and paste it into the DevTools console.</p>
-            <div><button class="main" type="button">Copy code</button><button type="button">Close</button></div>
-          </section>`;
+          <div class="${central ? "shade" : ""}">
+          <section role="${central ? "alertdialog" : "alert"}" aria-labelledby="title">
+            <strong id="title"></strong>
+            <p>This website does not accept added scripts. Turn on “Allow User Scripts” once in Injector’s settings,
+              then run it again.</p>
+            <div class="do"><button class="main" type="button">Open settings</button><button type="button">Copy code</button><button type="button">Close</button></div>
+          </section></div>`;
         root.querySelector("strong").textContent = `This site blocked “${name}”`;
-        const [copy, close] = root.querySelectorAll("button");
-        close.addEventListener("click", () => host.remove());
+        const [open, copy, close] = root.querySelectorAll("button");
+        const leave = () => {
+          host.remove();
+          document.removeEventListener("keydown", onKey, true);
+        };
+        const onKey = (event) => {
+          if (event.key !== "Escape") return;
+          event.stopPropagation();
+          leave();
+        };
+        document.addEventListener("keydown", onKey, true);
+        close.addEventListener("click", leave);
+        root.querySelector(".shade")?.addEventListener("click", (event) => {
+          if (event.target === event.currentTarget) leave();
+        });
+        open.addEventListener("click", () => {
+          chrome.runtime.sendMessage({ action: "openSettings" });
+          leave();
+        });
         copy.addEventListener("click", () => {
           const box = document.createElement("textarea");
           box.value = code;
@@ -495,6 +579,7 @@ ${userCode}
           box.remove();
         });
         (document.body || document.documentElement).appendChild(host);
+        if (central) open.focus();
       },
     });
   }
@@ -562,56 +647,6 @@ ${userCode}
     if (this.logs.length > this.MAX_LOGS) {
       this.logs.pop();
     }
-  }
-
-  /**
-   * Retrieve hidden element settings for a hostname
-   * @param {string} hostname - Target hostname
-   * @param {Function} sendResponse - Function to send settings back
-   */
-  async getHiddenSettings(hostname, sendResponse) {
-    const { hiddenSettings } = await chrome.storage.local.get("hiddenSettings");
-    const settings = hiddenSettings || {};
-    sendResponse({ settings: settings[hostname] || null });
-  }
-
-  /**
-   * Save hidden element settings for a hostname
-   * @param {string} hostname - Target hostname
-   * @param {Object} settings - Settings object { enabled: boolean, selectors: string }
-   * @param {Function} sendResponse - Function to send confirmation
-   */
-  async saveHiddenSettings(hostname, settings, sendResponse) {
-    await this.updateStorage("hiddenSettings", (all) => {
-      all[hostname] = settings;
-    });
-    this.addLog(`Updated hidden elements for ${hostname}`, "save");
-    sendResponse({ success: true });
-  }
-
-  /**
-   * Retrieve auto scroll settings for a hostname
-   * @param {string} hostname - Target hostname
-   * @param {Function} sendResponse - Function to send settings back
-   */
-  async getAutoScrollSettings(hostname, sendResponse) {
-    const { autoScrollSettings } = await chrome.storage.local.get("autoScrollSettings");
-    const settings = autoScrollSettings || {};
-    sendResponse({ settings: settings[hostname] || { enabled: false } });
-  }
-
-  /**
-   * Save auto scroll settings for a hostname
-   * @param {string} hostname - Target hostname
-   * @param {Object} settings - Settings object { enabled: boolean }
-   * @param {Function} sendResponse - Function to send confirmation
-   */
-  async saveAutoScrollSettings(hostname, settings, sendResponse) {
-    await this.updateStorage("autoScrollSettings", (all) => {
-      all[hostname] = settings;
-    });
-    this.addLog(`Updated auto scroll for ${hostname}`, "save");
-    sendResponse({ success: true });
   }
 
   async makeNetworkRequest(scriptId, request, sendResponse) {

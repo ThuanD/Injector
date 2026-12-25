@@ -3,235 +3,1003 @@
 // ============================================================
 
 const SCRIPT_TEMPLATES = {
-  // ══════════════════════════════════════════
-  // 🧹 DOM CLEANUP
-  // ══════════════════════════════════════════
-  //
-  // Note: the former "Remove Ads & Banners" template was merged into the
-  // built-in Hide Elements feature as a Preset ("🧹 Ad blocker") to avoid
-  // having two overlapping mechanisms for the same job.
+  hideElements: {
+    name: "Hide Elements",
+    description:
+      "Hides ads, cookie banners, newsletter pop-ups, images, or anything you point at. Choose on the page, or type your own CSS selectors.",
+    category: "Cleanup",
+    version: 1,
+    verified: true,
+    code: `(function hideElements() {
+  'use strict';
+
+  // How it starts. Change it in the window on the page; the site remembers it.
+  const START = {
+    kinds: ['ads', 'cookies', 'newsletters'], // also 'videos', 'images', 'frames', 'links'
+    own: '',          // your own CSS selectors, separated by commas
+    openFirst: true,  // show the window on the first visit
+  };
+
+  // Run in the popup always opens the window. So does Alt+Shift+H on the page.
+  const manual = typeof injectorRun !== 'undefined' && injectorRun.manual;
+  if (window.__injectorHide) {
+    if (manual) window.__injectorHide();
+    return;
+  }
+
+  const KINDS = [
+    ['ads', 'Ads'], ['cookies', 'Cookie banners'], ['newsletters', 'Newsletter pop-ups'], ['videos', 'Videos'],
+    ['images', 'Images'], ['frames', 'Embedded frames'], ['links', 'Links'],
+  ];
+  const LISTS = {
+    // Whole-word matches only: "[id*=ad-]" also hits "thread-1" and "upload-area".
+    ads: [
+      'ins.adsbygoogle', '[data-ad]', '[data-ad-slot]', '[data-google-query-id]',
+      '[id^="google_ads"]', '[id^="div-gpt-ad"]', '[id^="ad-"]', '[id^="ads-"]',
+      '[id$="-ad"]', '[id$="-ads"]', '[id*="-ad-"]', '[id*="_ad_"]',
+      '[class~="ad"]', '[class~="ads"]', '[class^="ad-"]', '[class*=" ad-"]',
+      '[class^="ads-"]', '[class*=" ads-"]', '[class*="-ads"]',
+      '[class*="-ad-"]', '[class*="advert"]', '[class*="banner-ad"]', '[class*="sponsored"]',
+      '[class*="promo-banner"]', '[class*="sticky-ad"]',
+    ],
+    cookies: [
+      '[class*="cookie-banner"]', '[id*="cookie-banner"]',
+      '[class*="cookie-consent"]', '[id*="cookie-consent"]',
+      '[class*="gdpr"]', '[id*="gdpr"]',
+      '#onetrust-banner-sdk', '#CybotCookiebotDialog', '.cc-window',
+    ],
+    newsletters: [
+      '[class*="newsletter-modal"]', '[id*="newsletter-modal"]',
+      '[class*="subscribe-modal"]', '[id*="subscribe-modal"]',
+      '[class*="signup-modal"]', '[class*="email-capture"]', '[class*="popup-newsletter"]',
+    ],
+    videos: ['video'],
+    images: ['img'],
+    frames: ['iframe', 'object[type="text/html"]', 'embed[type="text/html"]'],
+    links: ['a'],
+  };
+
+  // ── Settings ──
+  const STORE = 'injector-hide';
+  const from = JSON.stringify(START); // editing START above wins over what was saved
+  let known = false;
+  let state = { on: true, kinds: START.kinds, own: START.own };
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE));
+    if (saved && saved.from === from) {
+      state = { ...state, ...saved.state };
+      known = true;
+    }
+  } catch (e) {}
+
+  /** Split "a, b:is(c, d)" on the outer commas and on new lines. */
+  const split = (text) => {
+    const parts = [''];
+    let depth = 0;
+    for (const ch of text) {
+      if (ch === '(' || ch === '[') depth++;
+      if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+      if (ch === '\\n' || (ch === ',' && depth === 0)) {
+        parts.push('');
+        depth = 0;
+      } else parts[parts.length - 1] += ch;
+    }
+    return parts.map((part) => part.trim()).filter(Boolean);
+  };
+  const valid = (selector) => {
+    try { document.createDocumentFragment().querySelector(selector); return true; } catch (e) { return false; }
+  };
+  const chosen = () => state.kinds.flatMap((kind) => LISTS[kind] || []).concat(split(state.own).filter(valid));
+
+  // A list that was saved by an earlier version turns its button on.
+  Object.keys(LISTS).forEach((kind) => {
+    const own = split(state.own);
+    if (!LISTS[kind].every((selector) => own.includes(selector))) return;
+    state.kinds = [...new Set([...state.kinds, kind])];
+    state.own = own.filter((selector) => !LISTS[kind].includes(selector)).join(',\\n');
+  });
+
+  // Unlike a style element, this also works on sites that forbid inline styles.
+  const rules = new CSSStyleSheet();
+  const apply = () => {
+    rules.replaceSync(state.on ? chosen().map((selector) => selector + ' { display: none !important; }').join('\\n') : '');
+    settle();
+  };
+
+  // Two things those rules cannot do alone: reach into web components (shadow
+  // roots), and beat an ad that sets style="display: block !important" on itself.
+  const roots = new Set([document]);
+  const forced = new Map(); // element -> the display value it had
+  let timer = 0;
+  const observer = new MutationObserver((changes) => {
+    changes.forEach((c) => c.addedNodes.forEach((node) => { if (node.nodeType === 1) findRoots(node); }));
+    if (!timer) timer = setTimeout(() => { timer = 0; settle(); }, 200);
+  });
+  const watch = (root) => observer.observe(root, { subtree: true, childList: true, attributes: true, attributeFilter: ['style', 'class', 'id'] });
+  function findRoots(node) {
+    [node, ...node.querySelectorAll('*')].forEach((el) => {
+      const root = el.shadowRoot;
+      if (!root || el.id === 'injector-hide' || roots.has(root)) return;
+      roots.add(root);
+      watch(root);
+      findRoots(root);
+    });
+  }
+  const matches = () => {
+    const all = chosen().join(',');
+    return all ? [...roots].flatMap((root) => [...root.querySelectorAll(all)]).filter((el) => el.id !== 'injector-hide') : [];
+  };
+  function settle() {
+    roots.forEach((root) => {
+      if (root.host && !root.host.isConnected) roots.delete(root);
+      else if (!root.adoptedStyleSheets.includes(rules)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, rules];
+    });
+    const hidden = new Set(state.on ? matches() : []);
+    forced.forEach((value, el) => {
+      if (hidden.has(el)) return;
+      if (el.style.getPropertyValue('display') === 'none') el.style.setProperty('display', value, 'important');
+      forced.delete(el);
+    });
+    hidden.forEach((el) => {
+      const value = el.style ? el.style.getPropertyValue('display') : '';
+      if (!value || value === 'none' || el.style.getPropertyPriority('display') !== 'important') return;
+      forced.set(el, value);
+      el.style.setProperty('display', 'none', 'important');
+    });
+  }
+  const change = (patch) => {
+    Object.assign(state, patch);
+    apply();
+    try { localStorage.setItem(STORE, JSON.stringify({ from, state })); } catch (e) {}
+    draw();
+  };
+
+  // ── A selector that finds the same thing next time ──
+  const single = (selector) => {
+    try { return document.querySelectorAll(selector).length === 1; } catch (e) { return false; }
+  };
+  // Names such as "css-1x2y3z" or "id_48213" change between visits.
+  const lasting = (name) =>
+    name.length < 40 && !/\\d{3,}/.test(name) && !/^(css|sc|jsx|emotion)-/.test(name) &&
+    !/^[a-z]{0,3}[A-Z0-9][A-Za-z0-9_-]{4,}$/.test(name);
+  const namesOf = (el) => {
+    const tag = el.tagName.toLowerCase();
+    const names = el.id && lasting(el.id) ? ['#' + CSS.escape(el.id)] : [];
+    ['data-testid', 'aria-label', 'name', 'role'].forEach((key) => {
+      const value = el.getAttribute(key);
+      if (value && value.length < 60 && !/["\\\\\\n]/.test(value)) names.push(tag + '[' + key + '="' + value + '"]');
+    });
+    const classes = [...el.classList].filter(lasting).map((name) => '.' + CSS.escape(name));
+    names.push(...classes);
+    if (classes.length > 1) names.push(classes.join(''));
+    if (tag.includes('-') || ['main', 'aside', 'nav', 'header', 'footer'].includes(tag)) names.push(tag);
+    return names;
+  };
+  const selectorFor = (el) => {
+    const own = namesOf(el);
+    const direct = own.find(single);
+    if (direct) return direct;
+    let path = '';
+    for (let node = el; node && node !== document.documentElement; node = node.parentElement) {
+      if (node !== el) {
+        const anchor = namesOf(node).find(single);
+        if (anchor) return own.map((name) => anchor + ' ' + name).find(single) || anchor + ' > ' + path;
+      }
+      const tag = node.tagName.toLowerCase();
+      const twins = [...(node.parentElement ? node.parentElement.children : [])].filter((n) => n.tagName === node.tagName);
+      const step = twins.length > 1 ? tag + ':nth-of-type(' + (twins.indexOf(node) + 1) + ')' : tag;
+      path = path ? step + ' > ' + path : step;
+    }
+    return path;
+  };
+
+  // ── Window, in a shadow root so the site's CSS cannot touch it ──
+  const host = document.createElement('div');
+  host.id = 'injector-hide';
+  // "important", so that no selector you add can hide this window itself.
+  host.style.cssText = 'all:initial;display:block!important;position:fixed;inset:0;z-index:2147483646;pointer-events:none';
+  const root = host.attachShadow({ mode: 'open' });
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(\`
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    .panel, .bar { position: fixed; pointer-events: auto; color-scheme: light; font: 14px/1.45 system-ui, sans-serif; }
+    .panel { left: 16px; bottom: 16px; width: min(360px, calc(100vw - 32px)); max-height: calc(100vh - 32px); overflow-y: auto; padding: 18px; background: #e4e4e1; color: #0d0d0d; border: 1.5px solid #0d0d0d; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+    .row label { display: flex; align-items: center; gap: 9px; font-size: 17px; font-weight: 600; cursor: pointer; }
+    input { width: 19px; height: 19px; margin: 0; accent-color: #0d0d0d; }
+    p { margin: 4px 0 14px; color: #4a4a47; }
+    button { min-height: 36px; padding: 6px 13px; border: 0; border-radius: 0; background: #d4d4cf; color: #0d0d0d; font: 600 14px system-ui, sans-serif; cursor: pointer; }
+    button:hover { background: #c5c5c0; }
+    .x { min-height: 30px; padding: 0 8px; background: none; font-size: 20px; }
+    .main { width: 100%; min-height: 42px; background: #0d0d0d; color: #fff; }
+    .main:hover { background: #333; }
+    .kinds { display: flex; flex-wrap: wrap; gap: 6px; margin: 12px 0 14px; }
+    .kinds button { font-weight: 500; }
+    .kinds [aria-pressed="true"] { background: #ff6b1a; }
+    .off .kinds [aria-pressed="true"] { background: #0d0d0d; color: #fff; }
+    .own { display: block; margin-bottom: 6px; font-weight: 600; }
+    textarea { display: block; width: 100%; height: 84px; padding: 9px 10px; border: 1px solid #8a8a85; border-radius: 0; background: #f1f1ee; color: #0d0d0d; font: 13px/1.5 ui-monospace, Consolas, monospace; resize: vertical; }
+    .help { margin: 6px 0 0; font-size: 13px; }
+    .help.bad { color: #a3190f; font-weight: 600; }
+    .mark { position: fixed; background: rgba(255, 107, 26, .28); box-shadow: 0 0 0 3px #ff6b1a; }
+    .bar { left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; align-items: center; gap: 8px; width: max-content; max-width: calc(100vw - 24px); padding: 10px 10px 10px 18px; background: #0d0d0d; color: #fff; font-size: 15px; }
+    .bar span { margin-right: 8px; }
+    .bar button { background: #3a3a38; color: #fff; white-space: nowrap; }
+    .bar .done { background: #ff6b1a; color: #0d0d0d; }
+    :focus-visible { outline: 2px solid #0d0d0d; outline-offset: 2px; }
+    .bar :focus-visible { outline-color: #fff; }
+  \`);
+  root.adoptedStyleSheets = [sheet];
+  const make = (tag, props, ...children) => {
+    const el = Object.assign(document.createElement(tag), props);
+    el.append(...children);
+    return el;
+  };
+
+  const on = make('input', { type: 'checkbox', onchange: () => change({ on: on.checked }) });
+  const status = make('p', {});
+  status.setAttribute('role', 'status');
+  const kinds = KINDS.map(([kind, label]) => {
+    const button = make('button', { type: 'button' }, label);
+    button.dataset.kind = kind;
+    button.onclick = () => {
+      const has = state.kinds.includes(kind);
+      // Choosing something to hide means you want it hidden now.
+      change({ on: has ? state.on : true, kinds: has ? state.kinds.filter((k) => k !== kind) : [...state.kinds, kind] });
+    };
+    return button;
+  });
+  const own = make('textarea', { id: 'own', spellcheck: false, placeholder: '.sidebar, #promo, [data-ad]' });
+  own.oninput = () => change({ own: own.value });
+  const help = make('p', { className: 'help' });
+  const x = make('button', { type: 'button', className: 'x', onclick: () => close() }, '×');
+  x.setAttribute('aria-label', 'Close');
+  const group = make('div', { className: 'kinds' }, ...kinds);
+  group.setAttribute('role', 'group');
+  group.setAttribute('aria-label', 'What to hide');
+  const panel = make('div', { className: 'panel', hidden: true },
+    make('div', { className: 'row' }, make('label', {}, on, 'Hide on this site'), x),
+    status,
+    make('button', { type: 'button', className: 'main', onclick: () => pick() }, 'Point at something to hide'),
+    group,
+    make('label', { className: 'own', htmlFor: 'own' }, 'Your own CSS selectors'), own, help);
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-label', 'Hide on this site');
+
+  const say = make('span', {});
+  say.setAttribute('role', 'status');
+  let picked = [];
+  const undo = make('button', { type: 'button' }, 'Undo');
+  undo.onclick = () => {
+    const last = picked.pop();
+    change({ own: split(state.own).filter((selector) => selector !== last).join(',\\n') });
+  };
+  const bar = make('div', { className: 'bar', hidden: true }, say, undo,
+    make('button', { type: 'button', className: 'done', onclick: () => stopPicking() }, 'Done'));
+  const mark = make('div', { className: 'mark', hidden: true });
+  root.append(mark, panel, bar);
+
+  function draw() {
+    on.checked = state.on;
+    panel.classList.toggle('off', !state.on);
+    kinds.forEach((button) => button.setAttribute('aria-pressed', String(state.kinds.includes(button.dataset.kind))));
+    if (root.activeElement !== own) own.value = state.own;
+    const all = chosen();
+    const count = matches().length;
+    status.textContent = !state.on ? 'Off. Your choices are kept.' : !all.length ? 'Choose what to hide.'
+      : count ? 'Hiding ' + count + (count === 1 ? ' thing' : ' things') + ' on this page.' : 'Nothing like that on this page right now.';
+    const wrong = split(state.own).filter((selector) => !valid(selector));
+    help.className = wrong.length ? 'help bad' : 'help';
+    help.textContent = wrong.length ? 'Not a valid selector, so it is skipped: ' + wrong.join(', ') : 'Separate them with commas. Changes apply at once.';
+    undo.hidden = !picked.length;
+    say.textContent = picked.length ? picked.length + ' hidden.' : 'Click whatever you want gone. Arrow up selects more.';
+  }
+  function open() {
+    if (!bar.hidden) return;
+    document.documentElement.append(host);
+    panel.hidden = false;
+    draw();
+  }
+  function close() {
+    stopPicking();
+    host.remove();
+  }
+
+  // ── Picking ──
+  let current = null;
+  const show = (el) => {
+    current = el;
+    mark.hidden = !el;
+    if (!el) return;
+    const r = el.getBoundingClientRect();
+    Object.assign(mark.style, { left: r.left + 'px', top: r.top + 'px', width: r.width + 'px', height: r.height + 'px' });
+  };
+  const mine = (event) => event.composedPath().includes(host);
+  // An embedded frame keeps the mouse to itself. While picking, frames let it
+  // through, except for the moment we ask what is under it.
+  const through = new CSSStyleSheet();
+  through.replaceSync('iframe, object, embed { pointer-events: none !important; }');
+  const under = (event) => {
+    through.disabled = true;
+    const el = document.elementFromPoint(event.clientX, event.clientY);
+    through.disabled = false;
+    return !el || el === host || el === document.body || el === document.documentElement ? null : el;
+  };
+  const hide = (el) => {
+    const selector = selectorFor(el);
+    show(null);
+    picked.push(selector);
+    change({ on: true, own: [...split(state.own), selector].join(',\\n') });
+  };
+  const halt = (event) => {
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  };
+  // The page must not react to the clicks made while picking.
+  const quiet = (event) => { if (!mine(event)) halt(event); };
+  const listeners = {
+    pointermove: (event) => show(mine(event) ? null : under(event)),
+    click: (event) => {
+      if (mine(event)) return;
+      halt(event);
+      const el = under(event);
+      // Keep a larger part chosen with the arrow keys.
+      if (el) hide(current && current.contains(el) ? current : el);
+    },
+    keydown: (event) => {
+      const next = { ArrowUp: current && current.parentElement, ArrowDown: current && current.firstElementChild }[event.key];
+      if (event.key === 'Escape') stopPicking();
+      else if (event.key === 'Enter' && current && !mine(event)) hide(current);
+      else if (next && next !== document.body) show(next);
+      else return;
+      halt(event);
+    },
+    scroll: () => show(null),
+    pointerdown: quiet, mousedown: quiet, pointerup: quiet, mouseup: quiet, touchend: quiet,
+  };
+  const early = { capture: true, passive: false };
+  function pick() {
+    picked = [];
+    panel.hidden = true;
+    bar.hidden = false;
+    draw();
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets, through];
+    Object.keys(listeners).forEach((name) => window.addEventListener(name, listeners[name], early));
+  }
+  function stopPicking() {
+    if (bar.hidden) return;
+    document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => s !== through);
+    Object.keys(listeners).forEach((name) => window.removeEventListener(name, listeners[name], early));
+    show(null);
+    bar.hidden = true;
+    panel.hidden = false;
+    draw();
+  }
+
+  window.__injectorHide = open;
+  window.addEventListener('keydown', (event) => {
+    if (event.altKey && event.shiftKey && event.code === 'KeyH') open();
+    else if (event.key === 'Escape' && host.isConnected && bar.hidden) close();
+  });
+  findRoots(document);
+  watch(document);
+  apply();
+  if (manual || (!known && START.openFirst)) {
+    open();
+    change({});
+  }
+})();`,
+  },
+
+  autoScroll: {
+    name: "Auto-Scroll",
+    description:
+      "Scrolls the page for you: smooth, in steps or in a loop. Set the speed on the page and press Esc to pause.",
+    category: "Automation",
+    version: 1,
+    verified: true,
+    code: `(function autoScroll() {
+  'use strict';
+
+  // How it starts. You can also change these on the page; it remembers them.
+  const START = {
+    mode: 'smooth',      // 'smooth', 'step' or 'loop'
+    direction: 'down',   // 'down' or 'up'
+    speed: 120,          // pixels per second, 20 to 800
+    step: 200,           // pixels per jump in step mode, one jump a second
+  };
+
+  // Already here: a single-page app only changed its address. Run in the popup
+  // brings the controls back after you closed them.
+  if (window.__injectorAutoScroll) {
+    if (typeof injectorRun !== 'undefined' && injectorRun.manual) window.__injectorAutoScroll();
+    return;
+  }
+
+  // ── Settings ──
+  const STORE = 'injector-auto-scroll';
+  const from = JSON.stringify(START); // editing START above wins over what was saved
+  let settings = { ...START };
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE));
+    if (saved && saved.from === from) settings = { ...START, ...saved.settings };
+  } catch (e) {}
+  const save = () => {
+    try { localStorage.setItem(STORE, JSON.stringify({ from, settings })); } catch (e) {}
+  };
+
+  // ── Scrolling ──
+  let running = false;
+  let frame = 0;
+  let timer = 0;
+  let last = 0;
+  let position = 0;
+
+  // Mail, chat and dashboards often scroll a part of the page, not the page.
+  const page = document.scrollingElement || document.documentElement;
+  let area = page;
+  const room = (el) => el.scrollHeight - el.clientHeight;
+  const findArea = () => {
+    if (room(page) > 4 && !/hidden|clip/.test(getComputedStyle(page).overflowY)) return page;
+    let best = page;
+    let size = 0;
+    document.querySelectorAll('body, body *').forEach((el) => {
+      if (room(el) < 40 || el.clientWidth * el.clientHeight <= size) return;
+      if (!/auto|scroll|overlay/.test(getComputedStyle(el).overflowY)) return;
+      best = el;
+      size = el.clientWidth * el.clientHeight;
+    });
+    return best;
+  };
+  let looked = 0;
+
+  const move = (distance, behavior) => {
+    // The app may have replaced that part, or not have filled it yet.
+    if ((!area.isConnected || room(area) <= 0) && performance.now() - looked > 1000) {
+      looked = performance.now();
+      area = findArea();
+      position = area.scrollTop;
+    }
+    const max = room(area);
+    if (max <= 0) return;
+    // The browser rounds scrollTop, so the exact position is kept here. If you
+    // scroll by hand, it carries on from where you are.
+    if (behavior === 'smooth' || Math.abs(area.scrollTop - position) > 2) position = area.scrollTop;
+    const down = settings.direction === 'down';
+    const next = position + (down ? distance : -distance);
+    if (settings.mode === 'loop' && down && next >= max) position = 0;
+    else if (settings.mode === 'loop' && !down && next <= 0) position = max;
+    else position = Math.min(Math.max(next, 0), max);
+    area.scrollTo({ top: position, behavior });
+  };
+  const tick = (now) => {
+    // Cap the gap so returning to a background tab does not jump the page.
+    move((settings.speed * Math.max(0, Math.min(now - last, 100))) / 1000, 'instant');
+    last = now;
+    frame = requestAnimationFrame(tick);
+  };
+  const stop = () => {
+    running = false;
+    cancelAnimationFrame(frame);
+    clearInterval(timer);
+    draw();
+  };
+  const start = () => {
+    stop();
+    running = true;
+    last = performance.now();
+    area = findArea();
+    position = area.scrollTop;
+    if (settings.mode === 'step') timer = setInterval(() => move(settings.step, 'smooth'), 1000);
+    else frame = requestAnimationFrame(tick);
+    draw();
+  };
+
+  // ── Controls, in a shadow root so the site's CSS cannot touch them ──
+  const host = document.createElement('div');
+  host.id = 'injector-autoscroll-controls';
+  host.style.cssText = 'all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483646';
+  const root = host.attachShadow({ mode: 'open' });
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(\`
+    * { box-sizing: border-box; }
+    .wrap { display: flex; flex-direction: column; align-items: flex-end; gap: 8px; font: 14px/1.4 system-ui, sans-serif; color: #0d0d0d; color-scheme: light; }
+    .bar, .panel { background: #e4e4e1; border: 1.5px solid #0d0d0d; }
+    .bar { display: flex; gap: 4px; padding: 4px; }
+    .panel { width: 272px; padding: 14px; }
+    .panel[hidden], .row[hidden] { display: none; }
+    button { height: 34px; padding: 0 12px; border: 0; background: transparent; color: #0d0d0d; font: 600 13px system-ui, sans-serif; cursor: pointer; }
+    button:hover { background: #d4d4cf; }
+    .play.on { background: #ff6b1a; }
+    .choices { display: flex; margin: 6px 0 14px; background: #d4d4cf; }
+    .choices button { flex: 1; }
+    .choices button[aria-pressed="true"] { background: #0d0d0d; color: #fff; }
+    .name { display: flex; justify-content: space-between; font-weight: 600; }
+    .name span { font-weight: 400; color: #4a4a47; }
+    input { display: block; width: 100%; margin: 6px 0 12px; accent-color: #0d0d0d; }
+    p { margin: 0; font-size: 12px; color: #4a4a47; }
+    :focus-visible { outline: 2px solid #0d0d0d; outline-offset: 2px; }
+  \`);
+  root.adoptedStyleSheets = [sheet];
+
+  const make = (tag, props, ...children) => {
+    const el = Object.assign(document.createElement(tag), props);
+    el.append(...children);
+    return el;
+  };
+  const updates = [];
+  const change = (patch) => {
+    Object.assign(settings, patch);
+    if (running && patch.mode) start();
+    draw();
+  };
+  const choices = (title, key, values) => {
+    const buttons = values.map((value) => {
+      const button = make('button', { type: 'button', onclick: () => { change({ [key]: value }); save(); } }, value[0].toUpperCase() + value.slice(1));
+      button.dataset.value = value;
+      updates.push(() => button.setAttribute('aria-pressed', String(settings[key] === value)));
+      return button;
+    });
+    const group = make('div', { className: 'choices' }, ...buttons);
+    group.setAttribute('role', 'group');
+    group.setAttribute('aria-label', title);
+    return [make('div', { className: 'name' }, title), group];
+  };
+  const range = (title, key, min, max, unit) => {
+    const value = make('span', {});
+    const input = make('input', { type: 'range', min, max, step: 10, oninput: () => change({ [key]: Number(input.value) }), onchange: save });
+    input.setAttribute('aria-label', title);
+    updates.push(() => {
+      input.value = settings[key];
+      value.textContent = settings[key] + unit;
+    });
+    return make('div', { className: 'row' }, make('div', { className: 'name' }, title, value), input);
+  };
+
+  const step = range('Step size', 'step', 50, 1000, ' px');
+  updates.push(() => { step.hidden = settings.mode !== 'step'; });
+  const speed = range('Speed', 'speed', 20, 800, ' px/s');
+  updates.push(() => { speed.hidden = settings.mode === 'step'; });
+  const panel = make('div', { className: 'panel', hidden: true },
+    ...choices('Mode', 'mode', ['smooth', 'step', 'loop']),
+    ...choices('Direction', 'direction', ['down', 'up']),
+    speed, step, make('p', {}, 'Press Esc to pause.'));
+  const more = make('button', { type: 'button', className: 'more', onclick: () => openPanel(panel.hidden) }, 'Settings');
+  const openPanel = (open) => {
+    panel.hidden = !open;
+    more.setAttribute('aria-expanded', String(open));
+  };
+  const play = make('button', { type: 'button', className: 'play', onclick: () => (running ? stop() : start()) });
+  updates.push(() => {
+    play.textContent = running ? 'Pause' : 'Start scrolling';
+    play.classList.toggle('on', running);
+  });
+  const x = make('button', { type: 'button', onclick: () => { stop(); host.remove(); } }, '×');
+  x.setAttribute('aria-label', 'Close');
+  root.append(make('div', { className: 'wrap' }, panel, make('div', { className: 'bar' }, play, more, x)));
+
+  function draw() {
+    updates.forEach((update) => update());
+  }
+
+  document.addEventListener('pointerdown', (event) => {
+    if (!event.composedPath().includes(host)) openPanel(false);
+  }, true);
+  document.addEventListener('keydown', (event) => {
+    if (event.key === 'Escape' && running) stop();
+  }, true);
+  const open = () => {
+    openPanel(false);
+    document.body.append(host);
+    start();
+  };
+  window.__injectorAutoScroll = open;
+  open();
+})();`,
+  },
 
   blockNewWindows: {
     name: "Block New Windows & Tabs",
     description:
-      "Stops pages from opening new tabs and windows. Links open in the current tab, and pop-ups to other sites are blocked with a small notice.",
+      "Stops pages from opening new tabs and windows. Links open in the current tab. Pop-ups to other sites are blocked, with a notice where you can open or allow them.",
     category: "Cleanup",
+    version: 1,
     code: `(function blockNewWindows() {
   'use strict';
 
-  // Injector re-runs scripts on SPA URL changes — window.open has already
-  // been locked down (configurable:false) by the first run, so redefining
-  // it a second time throws. Just no-op on subsequent runs: the
-  // MutationObserver and document-level click listeners set up below stay
-  // attached across SPA navigations without needing to run again.
+  // Sites that may always open windows here, for example 'accounts.google.com'.
+  // "Always allow" in the notice adds to this list for the current website.
+  const ALLOW = [];
+
+  // Injector runs scripts again when an app changes page; set up only once.
   if (window.__injectorBlockNewWindows) return;
-
-  const log = (...args) => console.log('[Injector]', ...args);
-
-  // ── 0. Allowlist: URLs matching these patterns still open a REAL new
-  // tab instead of being redirected in-page. Empty by default — this is
-  // a pure "block ad popups" tool now, so nothing needs an exception.
-  // Add a regex here later if some specific site/flow genuinely needs a
-  // real new tab (e.g. "open image in new tab" you trust).
-  // ── ────────────────────────────────────────────────────────────────
-  const ALLOW_OPEN_PATTERNS = [];
-
-  const nativeWindowOpen = window.open ? window.open.bind(window) : null;
-
-  // ── 1. Hard override window.open ──
-  // A pop-up to another site is dropped. Loading it in this tab instead would
-  // only swap your page for the ad. Same-site pop-ups open in this tab.
-  const blockOpen = function (url, ...rest) {
-    const raw = String(url || '');
-    if (ALLOW_OPEN_PATTERNS.some((re) => re.test(raw))) {
-      log('Allowed window.open (matches allowlist):', raw);
-      return nativeWindowOpen ? nativeWindowOpen(url, ...rest) : null;
-    }
-
-    log('Blocked window.open:', raw);
-    let target = null;
-    try { target = new URL(raw, location.href); } catch (e) {}
-    if (!raw || !target || !/^https?:$/.test(target.protocol)) return null;
-    if (target.origin === location.origin) location.href = target.href;
-    else notice(target);
-    return null;
-  };
-
-  // Small message with a way through, in case the pop-up was wanted.
-  let blocked = 0;
-  const notice = (target) => {
-    blocked++;
-    let host = document.getElementById('injector-blocked-notice');
-    if (!host) {
-      host = document.createElement('div');
-      host.id = 'injector-blocked-notice';
-      host.style.cssText = 'all:initial;position:fixed;left:16px;bottom:16px;z-index:2147483646';
-      host.attachShadow({ mode: 'open' });
-      (document.body || document.documentElement).appendChild(host);
-    }
-    const box = document.createElement('div');
-    box.style.cssText = 'display:flex;gap:12px;align-items:center;padding:10px 14px;border:1.5px solid #0d0d0d;border-radius:0;background:#e4e4e1;color:#0d0d0d;font:14px/1.4 system-ui,sans-serif';
-    const text = document.createElement('span');
-    text.textContent = (blocked > 1 ? blocked + ' pop-ups blocked. Last: ' : 'Pop-up blocked: ') + target.hostname;
-    const link = document.createElement('a');
-    link.textContent = 'Open here';
-    link.href = target.href;
-    link.style.cssText = 'color:#0d0d0d;font-weight:600;white-space:nowrap';
-    box.append(text, link);
-    host.shadowRoot.replaceChildren(box);
-    clearTimeout(notice.timer);
-    notice.timer = setTimeout(() => host.remove(), 6000);
-  };
-
-  try {
-    Object.defineProperty(window, 'open', {
-      value: blockOpen,
-      writable: false,
-      configurable: false,
-    });
-  } catch (e) {
-    window.open = blockOpen;
-  }
-
-  // Backup: same-origin top/parent frames may have their own window.open
-  // (cross-origin ones will throw on access — caught and ignored). No
-  // need to also patch self: it's the same window object already
-  // locked above, re-patching it would just throw and do nothing.
-  [window.top, window.parent].forEach((w) => {
-    if (!w || w === window) return;
-    try { w.open = blockOpen; } catch (e) {}
-  });
-
-  // ── 2. Fix all link targets ──
-  const fixLink = (a) => {
-    if (!a || a.tagName !== 'A') return;
-    if (a.target && a.target !== '_self') {
-      a.target = '_self';
-    }
-  };
-
-  const fixLinks = (root = document) => {
-    root.querySelectorAll?.('a[target]').forEach(fixLink);
-  };
-
-  fixLinks();
-
-  // ── 3. MutationObserver ──
-  new MutationObserver((mutations) => {
-    for (const m of mutations) {
-      for (const n of m.addedNodes) {
-        if (n.nodeType !== 1) continue;
-        if (n.tagName === 'A') fixLink(n);
-        else fixLinks(n);
-      }
-    }
-  }).observe(document.documentElement, {
-    childList: true,
-    subtree: true,
-  });
-
-  // ── 4. Block click hijack ──
-  // Note: this only affects target="_blank" navigation. Middle-click and
-  // Ctrl/Cmd+click always open a new tab regardless of the target
-  // attribute — that's native browser behaviour the user explicitly
-  // chose, not a site-triggered popup, so it's intentionally left alone.
-  const intercept = (e) => {
-    const a = e.target?.closest?.('a');
-
-    if (a) {
-      if (a.target && a.target !== '_self') {
-        log('Force same-tab:', a.href);
-        a.target = '_self';
-      }
-    }
-  };
-
-  ['click', 'mousedown', 'pointerdown'].forEach((evt) => {
-    document.addEventListener(evt, intercept, {
-      capture: true,
-      passive: false, // ⚠️ important
-    });
-  });
-
-  // ── 5. Override click() ──
-  const _click = HTMLElement.prototype.click;
-  HTMLElement.prototype.click = function () {
-    if (this.tagName === 'A') {
-      fixLink(this);
-    }
-    return _click.apply(this, arguments);
-  };
-
   window.__injectorBlockNewWindows = true;
-  log('Block active (strong mode)');
+
+  const STORE = 'injector-popups-allowed';
+  const allowed = new Set(ALLOW);
+  try { JSON.parse(localStorage.getItem(STORE) || '[]').forEach((host) => allowed.add(host)); } catch (e) {}
+
+  const nativeOpen = window.open.bind(window);
+  const nativeSubmit = HTMLFormElement.prototype.submit;
+  const parse = (url, base) => { try { return new URL(String(url), base || document.baseURI); } catch (e) { return null; } };
+  const isAllowed = (url) => Boolean(url) && allowed.has(url.host || location.host);
+  const sameSite = (url) => url.origin === location.origin;
+  const clicked = () => !navigator.userActivation || navigator.userActivation.isActive;
+
+  // ── What happens instead of a new window ──
+  // Same site: open it in this tab, if you clicked. Another site: block it and
+  // say so. Loading it here instead would only swap your page for the ad.
+  const instead = (url) => {
+    if (!url || !/^(https?|blob|mailto|tel):$/.test(url.protocol)) return;
+    if (/^(mailto|tel):$/.test(url.protocol)) {
+      if (clicked()) location.href = url.href;
+    } else if (!sameSite(url)) notice(url);
+    else if (url.href.split('#')[0] === location.href.split('#')[0]) return; // a pop-under opens the page itself again
+    else if (clicked()) location.href = url.href;
+    else notice(url);
+  };
+
+  // Stands in for a window opened empty, whose address the site sets afterwards.
+  const standIn = () => {
+    const go = (url) => {
+      const target = parse(url);
+      if (isAllowed(target)) nativeOpen(target.href);
+      else instead(target);
+    };
+    const place = { assign: go, replace: go, get href() { return 'about:blank'; }, set href(url) { go(url); }, toString: () => 'about:blank' };
+    const page = document.implementation.createHTMLDocument('');
+    const nothing = () => {};
+    return {
+      closed: false, opener: window, focus: nothing, blur: nothing, postMessage: nothing, print: nothing,
+      addEventListener: nothing, removeEventListener: nothing,
+      close() { this.closed = true; },
+      get location() { return place; },
+      set location(url) { go(url); },
+      // The site wants to write its own page there, such as a print view.
+      get document() { notice(new URL(location.origin)); return page; },
+    };
+  };
+
+  const frameNamed = (name) => [...document.querySelectorAll('iframe[name], frame[name]')].some((frame) => frame.name === name);
+  /** Does this target name lead to a new tab? */
+  const isNew = (target) => {
+    const name = String(target || '');
+    return Boolean(name) && !/^_(self|top|parent)$/i.test(name) && name !== window.name && !frameNamed(name);
+  };
+
+  // ── window.open, here and in frames of the same site ──
+  const lock = (w) => {
+    try {
+      if (!w || w.__injectorOpenLocked) return;
+      const original = w.open;
+      const open = function (url, name, ...rest) {
+        const raw = url === undefined || url === null ? '' : String(url);
+        const target = raw && raw !== 'about:blank' ? parse(raw, w.document.baseURI) : null;
+        if (name && !isNew(name)) return original.call(w, url, name, ...rest);
+        if (isAllowed(target || new URL(location.origin))) return original.call(w, url, name, ...rest);
+        if (!raw || raw === 'about:blank') return standIn();
+        instead(target);
+        return null;
+      };
+      // A setter that does nothing, so a site that assigns window.open does not crash.
+      Object.defineProperty(w, 'open', { configurable: false, enumerable: true, get: () => open, set() {} });
+      Object.defineProperty(w, '__injectorOpenLocked', { value: true });
+      const write = w.Document.prototype.open;
+      w.Document.prototype.open = function (...args) {
+        return args.length > 2 ? open(...args) : write.apply(this, args);
+      };
+    } catch (e) {} // a frame of another site
+  };
+  lock(window);
+  // An empty frame has a fresh window.open, which ads like to borrow.
+  const frame = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
+  Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
+    ...frame,
+    get() {
+      const w = frame.get.call(this);
+      lock(w);
+      return w;
+    },
+  });
+  const lockFrames = (root) => root.querySelectorAll('iframe').forEach((el) => el.contentWindow);
+  document.addEventListener('load', (event) => {
+    if (event.target instanceof HTMLIFrameElement) lock(frame.get.call(event.target));
+  }, true);
+
+  // ── Links and forms ──
+  const LINKS = 'a, area';
+  const baseTarget = () => document.querySelector('base[target]')?.getAttribute('target');
+  const opensNew = (el, own) => isNew(own || el.getAttribute('target') || baseTarget());
+  const keepHere = (el) => {
+    if (el.getAttribute('target') !== '_self') el.setAttribute('target', '_self');
+  };
+  const linkAddress = (link) => {
+    const raw = link.getAttribute('href') ?? link.getAttribute('xlink:href');
+    return raw === null ? null : parse(raw);
+  };
+
+  // Your own click: the link opens in this tab. Ctrl+click and middle click
+  // still open a tab, because you asked for one.
+  let current = null;
+  const onClick = (event) => {
+    current = event.composedPath().find((el) => el.matches?.(LINKS)) || null;
+    if (current && opensNew(current)) keepHere(current);
+  };
+  ['pointerdown', 'mousedown', 'click'].forEach((type) => window.addEventListener(type, onClick, true));
+
+  window.addEventListener('submit', (event) => {
+    const form = event.composedPath()[0];
+    const button = event.submitter;
+    if (button?.hasAttribute('formtarget') && opensNew(form, button.getAttribute('formtarget'))) button.setAttribute('formtarget', '_self');
+    if (opensNew(form)) keepHere(form);
+  }, true);
+  HTMLFormElement.prototype.submit = function () {
+    if (!opensNew(this)) return nativeSubmit.call(this);
+    const target = parse(this.getAttribute('action') || location.href);
+    if (isAllowed(target)) return nativeSubmit.call(this);
+    if (target && !sameSite(target)) return notice(target, String(this.method).toLowerCase() === 'post');
+    if (!clicked()) return undefined;
+    keepHere(this);
+    return nativeSubmit.call(this);
+  };
+
+  // A click made by a script counts as a pop-up. True when it was handled here.
+  const handled = (el, event) => {
+    const link = el instanceof Element ? el.closest(LINKS) : null;
+    if (!link || link.hasAttribute('download')) return false;
+    const forced = event && (event.ctrlKey || event.metaKey || event.shiftKey || event.button === 1);
+    if (!forced && !opensNew(link)) return false;
+    const target = linkAddress(link);
+    if (!target || isAllowed(target)) return false;
+    if (!forced && sameSite(target)) {
+      keepHere(link);
+      return false;
+    }
+    instead(target);
+    return true;
+  };
+  const nativeClick = HTMLElement.prototype.click;
+  HTMLElement.prototype.click = function () {
+    if (!handled(this)) nativeClick.call(this);
+  };
+  const nativeDispatch = EventTarget.prototype.dispatchEvent;
+  EventTarget.prototype.dispatchEvent = function (event) {
+    if (event instanceof MouseEvent && event.type === 'click' && handled(this, event)) return false;
+    return nativeDispatch.call(this, event);
+  };
+
+  // New frames, and a target that is put back while you click.
+  new MutationObserver((changes) => {
+    changes.forEach((change) => {
+      if (change.type === 'attributes') {
+        if (change.target === current && opensNew(current)) keepHere(current);
+        return;
+      }
+      change.addedNodes.forEach((node) => {
+        if (node instanceof HTMLIFrameElement) lock(frame.get.call(node));
+        else if (node instanceof Element) lockFrames(node);
+      });
+    });
+  }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['target'] });
+  lockFrames(document);
+
+  // ── A small notice, with a way through ──
+  let blocked = 0;
+  let timer = 0;
+  const host = document.createElement('div');
+  host.id = 'injector-blocked-notice';
+  host.style.cssText = 'all:initial;position:fixed;left:16px;bottom:16px;z-index:2147483646';
+  const root = host.attachShadow({ mode: 'open' });
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(\`
+    div { box-sizing: border-box; display: flex; flex-wrap: wrap; gap: 8px; align-items: center; max-width: calc(100vw - 32px); padding: 10px 10px 10px 14px; border: 1.5px solid #0d0d0d; background: #e4e4e1; color: #0d0d0d; font: 14px/1.4 system-ui, sans-serif; }
+    span { margin-right: 6px; overflow-wrap: anywhere; }
+    button { min-height: 34px; padding: 0 12px; border: 0; border-radius: 0; background: #cfcfca; color: #0d0d0d; font: 600 14px system-ui, sans-serif; cursor: pointer; }
+    button:hover { background: #bdbdb7; }
+    button:focus-visible { outline: 2px solid #0d0d0d; outline-offset: 2px; }
+  \`);
+  root.adoptedStyleSheets = [sheet];
+  const close = () => host.remove();
+  const closeLater = () => {
+    clearTimeout(timer);
+    timer = setTimeout(close, 8000);
+  };
+  host.addEventListener('pointerenter', () => clearTimeout(timer));
+  host.addEventListener('pointerleave', closeLater);
+
+  function notice(url, noOpen) {
+    blocked++;
+    const name = url.host || location.host;
+    const text = document.createElement('span');
+    text.setAttribute('role', 'status');
+    text.textContent = (blocked > 1 ? blocked + ' pop-ups blocked. Last: ' : 'Pop-up blocked: ') + name;
+    const button = (label, action) => {
+      const el = document.createElement('button');
+      el.type = 'button';
+      el.textContent = label;
+      // Only your click counts, not one the site makes.
+      el.onclick = (event) => { if (event.isTrusted) action(); };
+      return el;
+    };
+    const box = document.createElement('div');
+    box.append(text);
+    if (!noOpen && url.href !== location.origin + '/') {
+      box.append(button('Open', () => { nativeOpen(url.href, '_blank', 'noopener'); close(); }));
+    }
+    box.append(button('Always allow', () => {
+      allowed.add(name);
+      try { localStorage.setItem(STORE, JSON.stringify([...allowed])); } catch (e) {}
+      text.textContent = name + ' is allowed. Click again on the page.';
+      box.replaceChildren(text);
+      closeLater();
+    }));
+    const x = button('×', close);
+    x.setAttribute('aria-label', 'Close');
+    box.append(x);
+    root.replaceChildren(box);
+    (document.body || document.documentElement).append(host);
+    closeLater();
+  }
 })();`,
   },
 
   // ══════════════════════════════════════════
   // 🖱 AUTOMATION
   // ══════════════════════════════════════════
-  //
-  // Note: the former "Auto Infinite Scroll" template was merged into the
-  // built-in Auto-Scroll feature (popup → Scroll tab) which already provides
-  // an on-page control panel with speed slider, direction, and mode picker.
 
   downloadAllImages: {
     name: "Download All Images",
     description:
-      "Saves the images on the page to your Downloads folder, skipping small icons. Up to 20 at a time.",
+      "Shows the images on the page, without small icons. Leave out what you do not want and save the rest to your Downloads folder.",
     category: "Automation",
+    version: 1,
     verified: true,
-    code: `(async function downloadImages() {
-  const MIN_SIZE  = 100; // px, skip images smaller than this
-  const MAX_BATCH = 20;  // most images saved in one go
+    code: `(function downloadImages() {
+  'use strict';
 
-  const seen = new Set();
-  const images = [...document.querySelectorAll('img')].filter((img) => {
+  const MIN_SIZE = 100; // px, leave out images smaller than this
+
+  // Opens once per visit when it runs by itself. Run in the popup opens it again.
+  const manual = typeof injectorRun !== 'undefined' && injectorRun.manual;
+  const ID = 'injector-images';
+  if (document.getElementById(ID) || (window.__injectorImages && !manual)) return;
+  window.__injectorImages = true;
+
+  // ── Images on the page, largest version the page has loaded ──
+  const found = new Map();
+  let waiting = 0;
+  document.querySelectorAll('img').forEach((img) => {
     const src = img.currentSrc || img.src;
-    if (!src || src.startsWith('data:') || seen.has(src)) return false;
-    if (img.naturalWidth < MIN_SIZE || img.naturalHeight < MIN_SIZE) return false;
-    seen.add(src);
-    return true;
+    if (!img.complete || (!src && img.loading === 'lazy')) waiting++;
+    else if (src && img.naturalWidth >= MIN_SIZE && img.naturalHeight >= MIN_SIZE) found.set(src, img);
   });
+  const images = [...found.keys()];
+  const chosen = new Set(images);
 
-  if (images.length === 0) {
-    alert('No images larger than ' + MIN_SIZE + 'px on this page.');
-    return;
+  // ── Saving ──
+  const TYPES = { jpeg: 'jpg', 'svg+xml': 'svg', 'x-icon': 'ico', 'vnd.microsoft.icon': 'ico' };
+  const load = async (src) => {
+    // The copy in the cache may lack the permission to read it, so ask again.
+    const response = await fetch(src).catch(() => fetch(src, { cache: 'reload' }));
+    if (!response.ok) throw new Error('HTTP ' + response.status);
+    const blob = await response.blob();
+    const [kind, type] = blob.type.split(';')[0].split('/');
+    if (kind === 'image') return { blob, ext: TYPES[type] || type };
+    const named = /\\.(jpe?g|png|gif|webp|avif|svg|bmp)$/i.exec(new URL(src).pathname);
+    if (named && !/^text/.test(kind)) return { blob, ext: named[1].toLowerCase() };
+    throw new Error('Not an image');
+  };
+  const save = ({ blob, ext }, number) => {
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = location.hostname + '-' + String(number).padStart(2, '0') + '.' + ext;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+  };
+
+  // ── Window, in a shadow root so the site's CSS cannot touch it ──
+  const host = document.createElement('div');
+  host.id = ID;
+  host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483646';
+  const root = host.attachShadow({ mode: 'open' });
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(\`
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    .shade { position: fixed; inset: 0; display: grid; place-items: center; padding: 16px; background: rgba(13, 13, 13, .55); color: #0d0d0d; color-scheme: light; font: 14px/1.5 system-ui, sans-serif; }
+    .box { display: flex; flex-direction: column; width: min(720px, 100%); max-height: 100%; padding: 22px; background: #e4e4e1; border: 1px solid #0d0d0d; }
+    .row { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+    .top { justify-content: space-between; }
+    h2 { margin: 0; font-size: 19px; }
+    p { margin: 4px 0 14px; color: #4a4a47; }
+    .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(110px, 1fr)); gap: 8px; min-height: 0; margin-bottom: 14px; padding: 3px; overflow-y: auto; }
+    .grid button { position: relative; height: 96px; padding: 0; border: 0; background: #d4d4cf; }
+    .grid img { display: block; width: 100%; height: 100%; object-fit: contain; }
+    .grid [aria-pressed="true"] { outline: 3px solid #ff6b1a; outline-offset: -3px; }
+    .grid [aria-pressed="false"] img { opacity: .4; }
+    ul { max-height: 130px; margin: 0 0 14px; padding: 10px 12px; overflow-y: auto; background: #d4d4cf; list-style: none; }
+    a { color: #0d0d0d; overflow-wrap: anywhere; }
+    button { min-height: 40px; padding: 8px 16px; border: 1px solid #0d0d0d; border-radius: 0; background: transparent; color: #0d0d0d; font: 600 14px system-ui, sans-serif; cursor: pointer; }
+    button:hover { background: #d4d4cf; }
+    .main, .main:hover { background: #ff6b1a; }
+    button:disabled { border-color: #8a8a85; background: #d4d4cf; color: #565652; cursor: not-allowed; }
+    .x { min-height: 32px; padding: 0 8px; border: 0; font-size: 20px; }
+    :focus-visible { outline: 2px solid #0d0d0d; outline-offset: 2px; }
+  \`);
+  root.adoptedStyleSheets = [sheet];
+  const make = (tag, props, ...children) => {
+    const el = Object.assign(document.createElement(tag), props);
+    el.append(...children);
+    return el;
+  };
+  const close = () => {
+    host.remove();
+    document.removeEventListener('keydown', onKey, true);
+  };
+  const onKey = (event) => {
+    if (event.key === 'Escape') close();
+  };
+  document.addEventListener('keydown', onKey, true);
+
+  const plural = (n) => n + (n === 1 ? ' image' : ' images');
+  const status = make('p', {}, (images.length ? 'Click an image to leave it out.' : 'No images larger than ' + MIN_SIZE + ' px here.') +
+    (waiting ? ' ' + plural(waiting) + ' not loaded yet: scroll down the page, then press Run again.' : ''));
+  status.setAttribute('role', 'status');
+  const tiles = images.map((src) => {
+    const tile = make('button', { type: 'button' }, make('img', { src, alt: found.get(src).alt || 'Image' }));
+    tile.onclick = () => {
+      if (!chosen.delete(src)) chosen.add(src);
+      draw();
+    };
+    return tile;
+  });
+  const grid = make('div', { className: 'grid', hidden: !images.length }, ...tiles);
+  const failed = make('ul', { hidden: true });
+  const go = make('button', { type: 'button', className: 'main' });
+  const all = make('button', { type: 'button' });
+  const buttons = make('div', { className: 'row', hidden: !images.length }, go, all);
+  all.onclick = () => {
+    if (chosen.size) chosen.clear();
+    else images.forEach((src) => chosen.add(src));
+    draw();
+  };
+  function draw() {
+    tiles.forEach((tile, i) => tile.setAttribute('aria-pressed', String(chosen.has(images[i]))));
+    go.textContent = 'Save ' + plural(chosen.size);
+    go.disabled = !chosen.size;
+    all.textContent = chosen.size ? 'Select none' : 'Select all';
   }
-
-  const batch = images.slice(0, MAX_BATCH);
-  const more = images.length > batch.length ? ' (the first of ' + images.length + ')' : '';
-  if (!confirm('Save ' + batch.length + ' image(s)' + more + ' from this page?')) return;
-
-  const TYPES = { 'image/jpeg': 'jpg', 'image/svg+xml': 'svg', 'image/x-icon': 'ico' };
-  const refused = [];
-
-  for (let i = 0; i < batch.length; i++) {
-    const src = batch[i].currentSrc || batch[i].src;
-    try {
-      // Fetch first: the browser ignores "download" on links to other sites.
-      const response = await fetch(src);
-      if (!response.ok) throw new Error('HTTP ' + response.status);
-      const blob = await response.blob();
-      const type = blob.type.split(';')[0];
-      const ext = TYPES[type] || type.split('/')[1] || 'jpg';
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = location.hostname + '-' + String(i + 1).padStart(2, '0') + '.' + ext;
-      a.click();
-      setTimeout(() => URL.revokeObjectURL(url), 60000);
-      await new Promise((done) => setTimeout(done, 300));
-    } catch (error) {
-      refused.push(src);
+  go.onclick = async () => {
+    const list = images.filter((src) => chosen.has(src));
+    const refused = [];
+    go.disabled = all.disabled = true;
+    for (let i = 0; i < list.length && host.isConnected; i++) {
+      status.textContent = 'Saving ' + (i + 1) + ' of ' + list.length + '. If Chrome asks to download several files, choose Allow.';
+      try {
+        save(await load(list[i]), i + 1);
+        await new Promise((done) => setTimeout(done, 300));
+      } catch (error) {
+        refused.push(list[i]);
+      }
     }
-  }
+    status.textContent = 'Saved ' + plural(list.length - refused.length) + '.' +
+      (refused.length ? ' The site that hosts the others does not let a script save them. Open them here and save with a right click:' : '');
+    failed.replaceChildren(...refused.map((src) => make('li', {}, make('a', { href: src, target: '_blank', rel: 'noopener' }, src.slice(0, 140)))));
+    failed.hidden = !refused.length;
+    all.disabled = false;
+    draw();
+  };
 
-  console.log('[Injector] Saved', batch.length - refused.length, 'image(s)');
-  if (refused.length) {
-    console.warn('[Injector] The image host refused these:', refused);
-    alert('Saved ' + (batch.length - refused.length) + ' of ' + batch.length + '. The site hosting the others does not allow saving them this way. Their links are in the console.');
-  }
+  const x = make('button', { type: 'button', className: 'x', onclick: close }, '×');
+  x.setAttribute('aria-label', 'Close');
+  const box = make('div', { className: 'box' }, make('div', { className: 'row top' }, make('h2', {}, 'Save images'), x), status, grid, failed, buttons);
+  box.setAttribute('role', 'dialog');
+  box.setAttribute('aria-label', 'Save images');
+  root.append(make('div', { className: 'shade' }, box));
+  draw();
+  document.body.append(host);
 })();`,
   },
 
@@ -239,12 +1007,241 @@ const SCRIPT_TEMPLATES = {
   // 💬 SOCIAL VIDEO DOWNLOADER
   // ══════════════════════════════════════════
 
+  youtubeAmbientLight: {
+    name: "YouTube: Ambient Light",
+    description:
+      "Lets the colours of the video glow across the page around it, like a light behind a TV. Set the strength and reach on the page.",
+    category: "Video",
+    site: "*.youtube.com",
+    version: 1,
+    verified: true,
+    code: `(function youtubeAmbientLight() {
+  'use strict';
+
+  // How it starts. Run in the popup opens a window to change this on the page.
+  const START = {
+    on: true,
+    strength: 80,   // 20 to 100
+    size: 60,       // how far the light reaches, 10 to 100
+    dark: true,     // switch the page to YouTube's dark colours while watching
+  };
+
+  const manual = typeof injectorRun !== 'undefined' && injectorRun.manual;
+  if (window.__injectorAmbient) {
+    if (manual) window.__injectorAmbient();
+    return;
+  }
+
+  // ── Settings ──
+  const STORE = 'injector-ambient';
+  const from = JSON.stringify(START); // editing START above wins over what was saved
+  let settings = { ...START };
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE));
+    if (saved && saved.from === from) settings = { ...START, ...saved.settings };
+  } catch (e) {}
+
+  // ── The light: a tiny copy of the video, blurred, behind the page ──
+  const WIDTH = 64;
+  const HEIGHT = 36;
+  const canvas = document.createElement('canvas');
+  canvas.width = WIDTH;
+  canvas.height = HEIGHT;
+  const light = canvas.getContext('2d');
+  const layer = document.createElement('div');
+  layer.id = 'injector-ambient';
+  layer.setAttribute('aria-hidden', 'true');
+  layer.append(canvas);
+
+  const rules = new CSSStyleSheet();
+  rules.replaceSync(\`
+    ytd-watch-flexy { position: relative; isolation: isolate; }
+    #injector-ambient { position: absolute; inset: 0; z-index: -1; overflow-x: clip; pointer-events: none; }
+    #injector-ambient canvas { position: absolute; transform-origin: center; }
+    #cinematics, #cinematics-container { display: none !important; }
+    /* Let the light through beside a video that does not fill the player. */
+    ytd-watch-flexy:not([fullscreen]) :is(#full-bleed-container, #movie_player) { background: transparent !important; }
+    /* YouTube fixes this text colour when the page loads, for the light page. */
+    html[data-injector-dark] .ytSpecButtonShapeNextMono.ytSpecButtonShapeNextFilled { color: #0f0f0f !important; }
+    html[data-injector-top] #masthead-container :is(#background, #frosted-glass) { opacity: 0 !important; }
+  \`);
+
+  // Films often carry black bars inside the picture. Leave those out, or the
+  // light above and below the video would be black.
+  const probe = document.createElement('canvas');
+  probe.width = WIDTH;
+  probe.height = HEIGHT;
+  const eye = probe.getContext('2d', { willReadFrequently: true });
+  let bars = { x: 0, y: 0 };
+  const findBars = (video) => {
+    try {
+      eye.drawImage(video, 0, 0, WIDTH, HEIGHT);
+      const { data } = eye.getImageData(0, 0, WIDTH, HEIGHT);
+      const black = (x, y) => {
+        const i = (y * WIDTH + x) * 4;
+        return Math.max(data[i], data[i + 1], data[i + 2]) < 20;
+      };
+      const count = (size, other, at) => {
+        let n = 0;
+        while (n < size * 0.35 && Array.from({ length: other }, (_, i) => i).every((i) => at(n, i) && at(size - 1 - n, i))) n++;
+        return n >= size * 0.35 ? null : n; // a dark scene, not bars
+      };
+      const y = count(HEIGHT, WIDTH, (n, i) => black(i, n));
+      const x = count(WIDTH, HEIGHT, (n, i) => black(n, i));
+      if (x !== null && y !== null) bars = { x: x ? (x + 1) / WIDTH : 0, y: y ? (y + 1) / HEIGHT : 0 };
+    } catch (e) {} // a protected video cannot be read
+  };
+
+  let video = null;
+  let active = false;
+  let darkened = false;
+  const root = document.documentElement;
+
+  const place = () => {
+    const player = document.getElementById('movie_player');
+    if (!player) return;
+    const a = player.getBoundingClientRect();
+    const b = layer.getBoundingClientRect();
+    const reach = settings.size / 100;
+    const blur = Math.round(30 + 110 * reach);
+    const style = canvas.style;
+    style.left = a.left - b.left + 'px';
+    style.top = a.top - b.top + 'px';
+    style.width = a.width + 'px';
+    style.height = a.height + 'px';
+    style.opacity = String(settings.strength / 100);
+    style.filter = 'blur(' + blur + 'px) saturate(1.7)';
+    style.transform = 'scale(' + (1 + 0.6 * reach) + ', ' + (1 + 0.7 * reach) + ')';
+    root.toggleAttribute('data-injector-top', scrollY < 8);
+  };
+  const setActive = (on) => {
+    if (on === active) return;
+    active = on;
+    if (on) {
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, rules];
+    } else {
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((sheet) => sheet !== rules);
+      layer.remove();
+      root.removeAttribute('data-injector-top');
+      light.clearRect(0, 0, WIDTH, HEIGHT);
+      bars = { x: 0, y: 0 };
+    }
+  };
+  const setDark = (on) => {
+    if (on && !root.hasAttribute('dark')) {
+      root.setAttribute('dark', '');
+      root.setAttribute('data-injector-dark', '');
+      darkened = true;
+    } else if (!on && darkened) {
+      root.removeAttribute('dark');
+      root.removeAttribute('data-injector-dark');
+      darkened = false;
+    }
+  };
+
+  // YouTube changes page without reloading, so look again now and then.
+  const check = () => {
+    const page = document.querySelector('ytd-watch-flexy');
+    video = document.querySelector('#movie_player video');
+    const on = settings.on && location.pathname === '/watch' && Boolean(page && video);
+    setActive(on);
+    setDark(on && settings.dark);
+    if (!on) return;
+    if (layer.parentElement !== page) page.prepend(layer);
+    place();
+    if (video.readyState > 1) findBars(video);
+  };
+
+  let last = 0;
+  const draw = (now) => {
+    requestAnimationFrame(draw);
+    // 24 times a second is plenty for a blur, and nobody sees it in full screen.
+    if (!active || now - last < 41 || document.fullscreenElement || !video || video.readyState < 2) return;
+    last = now;
+    const w = video.videoWidth;
+    const h = video.videoHeight;
+    if (!w || !h) return;
+    // Mix each picture into the ones before it, so cuts and flashes stay soft.
+    light.globalAlpha = 0.14;
+    try {
+      light.drawImage(video, w * bars.x, h * bars.y, w * (1 - 2 * bars.x), h * (1 - 2 * bars.y), 0, 0, WIDTH, HEIGHT);
+    } catch (e) {}
+  };
+
+  // ── Settings window, in a shadow root so YouTube's CSS cannot touch it ──
+  const host = document.createElement('div');
+  host.id = 'injector-ambient-settings';
+  host.style.cssText = 'all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483646';
+  const shadow = host.attachShadow({ mode: 'open' });
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(\`
+    * { box-sizing: border-box; }
+    .panel { width: 290px; padding: 16px 18px; border: 1.5px solid #0d0d0d; background: #e4e4e1; color: #0d0d0d; color-scheme: light; font: 14px/1.4 system-ui, sans-serif; }
+    .row { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+    label { font-weight: 600; }
+    .tick { display: flex; align-items: center; gap: 9px; cursor: pointer; }
+    .first { font-size: 17px; }
+    input[type="checkbox"] { width: 18px; height: 18px; margin: 0; accent-color: #0d0d0d; }
+    input[type="range"] { display: block; width: 100%; margin: 6px 0 14px; accent-color: #0d0d0d; }
+    .sliders { margin-top: 14px; }
+    button { min-height: 30px; padding: 0 8px; border: 0; background: none; color: #0d0d0d; font: 600 20px system-ui, sans-serif; cursor: pointer; }
+    button:hover { background: #d4d4cf; }
+    :focus-visible { outline: 2px solid #0d0d0d; outline-offset: 2px; }
+  \`);
+  shadow.adoptedStyleSheets = [sheet];
+  const make = (tag, props, ...children) => {
+    const el = Object.assign(document.createElement(tag), props);
+    el.append(...children);
+    return el;
+  };
+  const change = (patch) => {
+    Object.assign(settings, patch);
+    try { localStorage.setItem(STORE, JSON.stringify({ from, settings })); } catch (e) {}
+    check();
+  };
+  const tick = (label, key, className) => {
+    const input = make('input', { type: 'checkbox', checked: settings[key] });
+    input.onchange = () => change({ [key]: input.checked });
+    return make('label', { className }, input, label);
+  };
+  const slider = (label, key, min) => {
+    const input = make('input', { type: 'range', id: key, min, max: 100, value: settings[key] });
+    input.oninput = () => change({ [key]: Number(input.value) });
+    return [make('label', { htmlFor: key }, label), input];
+  };
+  const x = make('button', { type: 'button', onclick: () => host.remove() }, '×');
+  x.setAttribute('aria-label', 'Close');
+  const panel = make('div', { className: 'panel' },
+    make('div', { className: 'row' }, tick('Ambient light', 'on', 'tick first'), x),
+    make('div', { className: 'sliders' }, ...slider('Strength', 'strength', 20), ...slider('Reach', 'size', 10)),
+    tick('Dark page while watching', 'dark', 'tick'));
+  panel.setAttribute('role', 'dialog');
+  panel.setAttribute('aria-label', 'Ambient light');
+  // YouTube uses the arrow keys and letters for the player.
+  panel.addEventListener('keydown', (event) => {
+    event.stopPropagation();
+    if (event.key === 'Escape') host.remove();
+  });
+  shadow.append(panel);
+
+  window.__injectorAmbient = () => document.body.append(host);
+  if (manual) window.__injectorAmbient();
+  setInterval(check, 1000);
+  ['yt-navigate-finish', 'resize'].forEach((type) => window.addEventListener(type, check));
+  window.addEventListener('scroll', () => { if (active) place(); }, { passive: true });
+  check();
+  requestAnimationFrame(draw);
+})();`,
+  },
+
   douyinVideoSaver: {
     name: "Douyin: Save Video",
     description:
       "Adds a floating ⬇ button on douyin.com that saves the video you are currently watching, named after its author and caption.",
     category: "Social media",
+    version: 1,
     verified: true,
+    site: "*.douyin.com",
     code: `(function douyinVideoSaver() {
   'use strict';
 
@@ -270,8 +1267,21 @@ const SCRIPT_TEMPLATES = {
     for (let i = 0; i < segments.length; i++) {
       if (segments[i].length > 15 && /^[0-9]+$/.test(segments[i])) return segments[i];
     }
-    return null;
+    return idFromPlayer();
   };
+
+  // The main feed has no id in its address. The player's surroundings carry it
+  // in an attribute, such as data-e2e-vid.
+  function idFromPlayer() {
+    for (let el = activeVideo(); el && el !== document.body; el = el.parentElement) {
+      for (const attribute of el.attributes) {
+        if (!/^(data-|id$)/.test(attribute.name)) continue;
+        const match = /(?:^|[^0-9])([0-9]{17,20})(?![0-9])/.exec(attribute.value);
+        if (match) return match[1];
+      }
+    }
+    return null;
+  }
 
   // Douyin preloads/buffers segments for upcoming videos in the feed
   // ahead of time (for smooth scroll), so a network request can complete
@@ -383,6 +1393,7 @@ const SCRIPT_TEMPLATES = {
       const addr = node.video && node.video.play_addr;
       const urls = addr && addr.url_list;
       if (id && Array.isArray(urls) && urls.length) {
+        if (cache.size > 300) cache.delete(cache.keys().next().value);
         cache.set(String(id), {
           urls: urls.slice(),
           desc: node.desc || '',
@@ -406,7 +1417,7 @@ const SCRIPT_TEMPLATES = {
   const nativeFetch = window.fetch;
   if (typeof nativeFetch === 'function') {
     window.fetch = function (input) {
-      const url = typeof input === 'string' ? input : (input && input.url) || '';
+      const url = input && input.url ? input.url : String(input || '');
       const promise = nativeFetch.apply(this, arguments);
       if (isFeedApi(url)) {
         promise.then((res) => {
@@ -427,7 +1438,7 @@ const SCRIPT_TEMPLATES = {
 
   const nativeSend = XMLHttpRequest.prototype.send;
   XMLHttpRequest.prototype.send = function () {
-    if (isFeedApi(this.__injectorUrl)) {
+    if (isFeedApi(String(this.__injectorUrl))) {
       this.addEventListener('load', () => {
         try {
           const kind = this.responseType;
@@ -446,7 +1457,7 @@ const SCRIPT_TEMPLATES = {
   // 2. DOM fallback (works on older/non-MSE playback)
   // ══════════════════════════════════════════
 
-  const activeVideo = () => {
+  function activeVideo() {
     const all = Array.prototype.slice
       .call(document.querySelectorAll('video'))
       .filter((v) => v.getClientRects().length > 0);
@@ -469,14 +1480,14 @@ const SCRIPT_TEMPLATES = {
       const rb = b.getBoundingClientRect();
       return rb.width * rb.height - ra.width * ra.height;
     })[0];
-  };
+  }
 
   const absolute = (u) => (u && u.indexOf('//') === 0 ? location.protocol + u : u);
 
   const urlFromDom = () => {
+    // Only the one on screen: another player would give you another video.
     const active = activeVideo();
-    const videos = Array.from(document.querySelectorAll('video'));
-    const ordered = active ? [active, ...videos.filter((video) => video !== active)] : videos;
+    const ordered = active ? [active] : [];
 
     for (let i = 0; i < ordered.length; i++) {
       const video = ordered[i];
@@ -685,8 +1696,9 @@ const SCRIPT_TEMPLATES = {
   // ══════════════════════════════════════════
 
   const toBlob = async (url, onProgress) => {
-    const res = await fetch(absolute(url).replace(/^http:/i, 'https:'));
+    const res = await fetch(location.protocol === 'https:' ? absolute(url).replace(/^http:/i, 'https:') : absolute(url));
     if (!res.ok) throw new Error('HTTP ' + res.status);
+    if (/^(text|application\\/json)/.test(res.headers.get('content-type') || '')) throw new Error('not a video');
 
     const total = Number(res.headers.get('content-length') || 0);
     if (!res.body || !total) return await res.blob();
@@ -743,7 +1755,8 @@ const SCRIPT_TEMPLATES = {
       opacity: 0; transform: translateY(6px); pointer-events: none;
       transition: opacity .2s ease, transform .2s ease;
     }
-    .note.show { opacity: 1; transform: translateY(0); }
+    .note.show { opacity: 1; transform: translateY(0); pointer-events: auto; }
+    .note a { display: block; margin-top: 6px; color: #ff6b1a; font-weight: 600; }
   \`;
 
   const host = document.createElement('div');
@@ -751,15 +1764,18 @@ const SCRIPT_TEMPLATES = {
   host.style.cssText = 'position:fixed;left:18px;bottom:18px;z-index:2147483646;';
 
   const root = host.attachShadow({ mode: 'open' });
-  const style = document.createElement('style');
-  style.textContent = STYLE;
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(STYLE);
   const saveButton = document.createElement('button');
   saveButton.className = 'btn';
   saveButton.type = 'button';
   saveButton.title = 'Save this video';
+  saveButton.setAttribute('aria-label', 'Save this video');
   const noteBox = document.createElement('div');
   noteBox.className = 'note';
-  root.append(style, saveButton, noteBox);
+  noteBox.setAttribute('role', 'status');
+  root.adoptedStyleSheets = [sheet];
+  root.append(saveButton, noteBox);
 
   const btn = root.querySelector('.btn');
   const note = root.querySelector('.note');
@@ -784,11 +1800,19 @@ const SCRIPT_TEMPLATES = {
     }
   };
 
-  const say = (text) => {
+  const say = (text, link) => {
     clearTimeout(noteTimer);
     note.textContent = text;
+    if (link) {
+      const a = document.createElement('a');
+      a.href = link;
+      a.target = '_blank';
+      a.rel = 'noopener noreferrer';
+      a.textContent = 'Open the video';
+      note.append(a);
+    }
     note.classList.add('show');
-    noteTimer = setTimeout(() => note.classList.remove('show'), 8000);
+    noteTimer = setTimeout(() => note.classList.remove('show'), link ? 20000 : 8000);
   };
 
   const downloadOne = async (url, name, onProgress) => {
@@ -828,8 +1852,7 @@ const SCRIPT_TEMPLATES = {
       busy = false;
       setState('error');
       say('Could not save it directly (' + ((lastError && lastError.message) || 'network') +
-          '). Opening the video in a new tab: right-click it and choose "Save video as...".');
-      try { window.open(absolute(info.urls[0]), '_blank', 'noopener'); } catch (e) {}
+          '). Open it, then right-click the video and choose "Save video as...".', absolute(info.urls[0]));
       return;
     }
 
@@ -877,289 +1900,225 @@ const SCRIPT_TEMPLATES = {
 
   window.__injectorDouyinSaver = { mount: mount };
   log('ready — click the button to save the video you are watching');
-})();
-`,
+})();`,
   },
 
   // ══════════════════════════════════════════
   // 💾 LOCAL STORAGE BACKUP
   // ══════════════════════════════════════════
 
-  localStorageBackup: {
-    name: "Local Storage Backup",
+  localStorage: {
+    name: "Local Storage Backup & Restore",
     description:
-      "Download a local backup of this site's localStorage for troubleshooting or migration on the same origin.",
+      "Saves what a site keeps in localStorage to a file, and puts it back later. Works around sites that send you elsewhere to sign in.",
     category: "Site data",
+    version: 1,
     verified: true,
-    code: `(function localStorageBackup() {
-  // Injector runs scripts again when an app changes page; open one panel only.
-  if (document.getElementById('injector-ls-backup')) return;
-  const origin = location.origin;
+    code: `(function localStorageBackupAndRestore() {
+  'use strict';
 
-  // Some sites only accept HTML that comes from a trusted policy.
-  const html = (markup) => window.trustedTypes
-    ? trustedTypes.createPolicy('injector-' + Date.now(), { createHTML: (v) => v }).createHTML(markup)
-    : markup;
+  const ID = 'injector-ls';
+  // Injector runs scripts again when an app changes page; open one window only.
+  if (document.getElementById(ID)) return;
+  if (window.__injectorStorage && !(typeof injectorRun !== 'undefined' && injectorRun.manual)) return;
+  window.__injectorStorage = true;
 
-  // ── Collect localStorage ──
-  const ls = {};
+  // ── Window, in a shadow root so the site's CSS cannot touch it ──
+  const host = document.createElement('div');
+  host.id = ID;
+  host.style.cssText = 'all:initial;position:fixed;inset:0;z-index:2147483646';
+  const root = host.attachShadow({ mode: 'open' });
+  // A constructed sheet also works on sites that forbid inline styles.
+  const sheet = new CSSStyleSheet();
+  sheet.replaceSync(\`
+    * { box-sizing: border-box; }
+    .shade { position: fixed; inset: 0; display: grid; place-items: center; padding: 16px; background: rgba(13, 13, 13, .55); color: #0d0d0d; color-scheme: light; font: 14px/1.5 system-ui, sans-serif; }
+    .box { width: min(560px, 100%); max-height: 100%; overflow-y: auto; padding: 24px; background: #e4e4e1; border: 1px solid #0d0d0d; }
+    .top { display: flex; align-items: center; justify-content: space-between; margin-bottom: 12px; }
+    h2 { margin: 0; font-size: 19px; line-height: 1.3; }
+    p { margin: 0 0 16px; color: #4a4a47; }
+    h3 { margin: 0 0 4px; font-size: 15px; }
+    section + section { margin-top: 22px; padding-top: 18px; border-top: 1px solid #0d0d0d; }
+    details { margin-bottom: 14px; }
+    summary { margin-bottom: 8px; cursor: pointer; }
+    label, .label { display: block; margin-bottom: 6px; font-weight: 600; }
+    input { display: block; width: 100%; margin: 0 0 16px; font: inherit; }
+    textarea { display: block; width: 100%; height: 130px; margin: 0 0 12px; padding: 10px; border: 1px solid #8a8a85; border-radius: 0; background: #f1f1ee; color: #0d0d0d; font: 12px/1.5 ui-monospace, Consolas, monospace; resize: vertical; }
+    .note { margin: 0 0 12px; padding: 10px 12px; background: #d4d4cf; color: #0d0d0d; overflow-wrap: anywhere; white-space: pre-line; }
+    .note.bad { background: #0d0d0d; color: #fff; }
+    .note[hidden] { display: none; }
+    .do { display: flex; flex-wrap: wrap; gap: 8px; }
+    button { min-height: 40px; padding: 8px 16px; border: 1px solid #0d0d0d; border-radius: 0; background: transparent; color: #0d0d0d; font: 600 14px system-ui, sans-serif; cursor: pointer; }
+    button:hover { background: #d4d4cf; }
+    button.main { background: #ff6b1a; }
+    button[hidden] { display: none; }
+    button:disabled { border-color: #8a8a85; background: #d4d4cf; color: #565652; cursor: not-allowed; }
+    .top button { min-height: 32px; padding: 0 8px; border: 0; font-size: 20px; }
+    :focus-visible { outline: 2px solid #0d0d0d; outline-offset: 2px; }
+  \`);
+  root.adoptedStyleSheets = [sheet];
+
+  const make = (tag, props, ...children) => {
+    const el = Object.assign(document.createElement(tag), props);
+    el.append(...children);
+    return el;
+  };
+  const close = () => {
+    host.remove();
+    document.removeEventListener('keydown', onKey, true);
+  };
+  const onKey = (event) => {
+    if (event.key === 'Escape') close();
+  };
+  document.addEventListener('keydown', onKey, true);
+  const show = (title, ...content) => {
+    const x = make('button', { type: 'button', onclick: close }, '×');
+    x.setAttribute('aria-label', 'Close');
+    const box = make('div', { className: 'box' }, make('div', { className: 'top' }, make('h2', {}, title), x), ...content);
+    box.setAttribute('role', 'dialog');
+    box.setAttribute('aria-label', title);
+    const shade = make('div', { className: 'shade' }, box);
+    shade.addEventListener('click', (event) => {
+      if (event.target === shade) close();
+    });
+    root.append(shade);
+    document.body.append(host);
+  };
+
+  // ── Backup ──
+  const saved = {};
   for (let i = 0; i < localStorage.length; i++) {
     const key = localStorage.key(i);
-    ls[key] = localStorage.getItem(key);
+    saved[key] = localStorage.getItem(key);
   }
+  const count = Object.keys(saved).length;
 
-  const lsCount = Object.keys(ls).length;
+  // Without a session, many sites send you to a sign-in page on another domain
+  // before you can restore anything. Remember a plain file of this site, such
+  // as its manifest or stylesheet: opening that does not start the app.
+  const plainFile = async () => {
+    const links = [
+      ...document.querySelectorAll('link[rel="manifest"], link[rel~="icon"], link[rel="stylesheet"], script[src]'),
+    ].map((el) => el.href || el.src);
+    const own = [...new Set(links)].filter((url) => url.startsWith(location.origin + '/')).slice(0, 6);
+    const checks = await Promise.all(own.map(async (url) => {
+      try {
+        const answer = await fetch(url, { method: 'HEAD', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(3000) });
+        const type = answer.headers.get('content-type') || '';
+        const plain = /^(text\\/(css|javascript|plain)|application\\/(json|javascript|manifest\\+json)|image\\/(png|jpeg|gif|webp|x-icon|vnd\\.microsoft\\.icon))\\b/.test(type);
+        return answer.ok && plain && !answer.headers.get('content-disposition');
+      } catch (e) { return false; }
+    }));
+    const found = own.find((url, i) => checks[i]);
+    return found ? new URL(found).pathname : '';
+  };
+  const looking = count ? plainFile() : null;
+  const backup = async () => JSON.stringify({
+    schema: 'injector-storage-backup', version: 1, origin: location.origin, plainFile: await looking, localStorage: saved,
+  }, null, 2);
 
-  if (lsCount === 0) {
-    alert('No localStorage data found for this site.');
-    return;
-  }
-
-  const payload = JSON.stringify({ schema: 'injector-storage-backup', version: 1, origin, localStorage: ls }, null, 2);
-
-  // ── Show UI ──
-  const panel = document.createElement('div');
-  panel.id = 'injector-ls-backup';
-  panel.style.cssText = \`
-    position:fixed;inset:0;background:rgba(13,13,13,.5);
-    display:flex;align-items:center;justify-content:center;z-index:999999;
-    font-family:system-ui,sans-serif;
-  \`;
-  panel.innerHTML = html(\`
-    <div style="background:#e4e4e1;border:1px solid #8a8a85;border-radius:0;
-      padding:24px;width:min(560px,95vw);max-height:85vh;overflow-y:auto">
-
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px">
-        <div style="font-size:16px;font-weight:700;color:#0d0d0d">Local Storage Backup</div>
-        <button id="wc-ex-close" type="button" aria-label="Close" style="cursor:pointer;background:none;border:0;padding:4px 8px;color:#0d0d0d;font-size:20px;line-height:1">×</button>
-      </div>
-
-      <div style="background:#d4d4cf;border:1px solid #8a8a85;
-        border-radius:0;padding:10px 13px;margin-bottom:16px;font-size:12px;color:#4a4a47;line-height:1.6">
-        This backup contains localStorage only. Keep the downloaded file private because it may contain sensitive application data.
-      </div>
-
-      <div style="background:#f1f1ee;border:1px solid #8a8a85;border-radius:0;padding:12px;text-align:center;margin-bottom:14px">
-        <div style="font-size:20px;font-weight:700;color:#0d0d0d">\${lsCount}</div>
-        <div style="font-size:10px;color:#565652;margin-top:2px">LocalStorage items</div>
-      </div>
-
-      <div style="font-size:13px;font-weight:600;color:#0d0d0d;margin-bottom:6px">
-        Backup preview
-      </div>
-      <textarea id="wc-ex-code" readonly style="box-sizing:border-box;width:100%;height:100px;background:#f1f1ee;border:1px solid #8a8a85;
-        border-radius:0;padding:10px;color:#0d0d0d;font-family:ui-monospace,monospace;font-size:11px;
-        resize:none;outline:none;word-break:break-all;line-height:1.5"></textarea>
-
-      <div style="display:flex;gap:8px;margin-top:12px">
-        <button id="wc-ex-copy" style="flex:1;padding:10px;background:#f1f1ee;
-          border:1px solid #8a8a85;border-radius:0;color:#0d0d0d;font-weight:700;font-size:13px;cursor:pointer">
-          Copy backup
-        </button>
-        <button id="wc-ex-dl" style="padding:10px 16px;background:#ff6b1a;border:1px solid #0d0d0d;
-          border-radius:0;color:#0d0d0d;font-size:13px;font-weight:700;cursor:pointer">
-          Download backup
-        </button>
-      </div>
-    </div>
-  \`);
-
-  document.body.appendChild(panel);
-
-  const $ = (selector) => panel.querySelector(selector);
-  $('#wc-ex-code').value = payload;
-
-  $('#wc-ex-close').onclick = () => panel.remove();
-  panel.addEventListener('click', e => { if (e.target === panel) panel.remove(); });
-
-  $('#wc-ex-copy').onclick = function() {
-    const button = this;
-    navigator.clipboard.writeText(payload).then(() => {
-      button.textContent = 'Copied';
-      setTimeout(() => { button.textContent = 'Copy backup'; }, 2000);
-    }).catch(() => {
-      $('#wc-ex-code').select();
-      button.textContent = 'Copy failed - text selected';
-      setTimeout(() => { button.textContent = 'Copy backup'; }, 2500);
-    });
+  const download = make('button', { id: 'wc-ex-dl', type: 'button', className: 'main' }, 'Download backup');
+  download.onclick = async () => {
+    const url = URL.createObjectURL(new Blob([await backup()], { type: 'application/json' }));
+    make('a', { href: url, download: 'injector-storage-' + location.hostname + '-' + Date.now() + '.json' }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+  const copy = make('button', { id: 'wc-ex-copy', type: 'button' }, 'Copy');
+  copy.onclick = async () => {
+    const done = await navigator.clipboard.writeText(await backup()).then(() => true, () => false);
+    copy.textContent = done ? 'Copied' : 'Copy failed';
+    setTimeout(() => { copy.textContent = 'Copy'; }, 2000);
   };
 
-  $('#wc-ex-dl').onclick = () => {
-    const blob = new Blob([payload], { type: 'application/json' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = \`injector-storage-\${location.hostname}-\${Date.now()}.json\`;
-    a.click();
-    URL.revokeObjectURL(a.href);
+  // ── Restore ──
+  let ready = null;
+  const plainPage = document.contentType !== 'text/html';
+  const note = make('div', { className: 'note', id: 'wc-im-preview', hidden: true });
+  note.setAttribute('role', 'status');
+  const text = make('textarea', { id: 'wc-im-input', placeholder: 'Paste backup JSON', spellcheck: false });
+  text.setAttribute('aria-label', 'Backup contents');
+  const file = make('input', { id: 'wc-im-file', type: 'file', accept: '.json,application/json' });
+  const apply = make('button', { id: 'wc-im-apply', type: 'button', className: 'main', disabled: true }, plainPage ? 'Restore and open the site' : 'Restore and reload');
+
+  const go = make('button', { id: 'wc-im-go', type: 'button', className: 'main', hidden: true });
+
+  const say = (message, bad) => {
+    note.hidden = !message;
+    note.textContent = message;
+    note.classList.toggle('bad', Boolean(bad));
   };
-
-  // Auto-select when clicking textarea
-  $('#wc-ex-code').onclick = function() { this.select(); };
-})();`,
-  },
-
-  localStorageRestore: {
-    name: "Local Storage Restore",
-    description:
-      "Restore a localStorage backup on the exact same site origin, then reload the page.",
-    category: "Site data",
-    verified: true,
-    code: `(function localStorageRestore() {
-  // Injector runs scripts again when an app changes page; open one panel only.
-  if (document.getElementById('injector-ls-restore')) return;
-  const origin = location.origin;
-
-  // Some sites only accept HTML that comes from a trusted policy.
-  const html = (markup) => window.trustedTypes
-    ? trustedTypes.createPolicy('injector-' + Date.now(), { createHTML: (v) => v }).createHTML(markup)
-    : markup;
-
-  // ── Apply local backup data ──
-  function applySession(payload) {
-    let imported = { localStorage: 0, skipped: 0 };
-
-    // Import localStorage
-    if (payload.localStorage) {
-      Object.entries(payload.localStorage).forEach(([k, v]) => {
-        try { localStorage.setItem(k, v); imported.localStorage++; }
-        catch { imported.skipped++; }
-      });
+  const check = () => {
+    ready = null;
+    apply.disabled = true;
+    apply.hidden = false;
+    go.hidden = true;
+    if (!text.value.trim()) return say('');
+    let backup = null;
+    try { backup = JSON.parse(text.value); } catch (e) {}
+    const items = backup && backup.schema === 'injector-storage-backup' && backup.version === 1 && backup.localStorage;
+    if (!items || typeof items !== 'object' || !Object.values(items).every((value) => typeof value === 'string')) return say('This is not a Local Storage Backup file.', true);
+    if (backup.origin !== location.origin) {
+      let there = null;
+      try { there = new URL(backup.origin); } catch (e) {}
+      if (!there || !/^https?:$/.test(there.protocol)) return say('This backup does not say which site it is from.', true);
+      // The path comes from a file, so it must stay on the site it names.
+      let target = new URL('/manifest.json', there);
+      try {
+        const path = new URL(String(backup.plainFile || ''), there);
+        if (backup.plainFile && path.origin === there.origin) target = path;
+      } catch (e) {}
+      go.textContent = 'Go to ' + there.host;
+      go.onclick = () => { location.href = target.href; };
+      go.hidden = false;
+      apply.hidden = true;
+      return say('This backup is for ' + there.host + ', but you are on ' + location.host + '. If ' + there.host +
+        ' keeps sending you here to sign in, use the button below. It opens a plain file of that site, which does not redirect. Then press Run again there.' +
+        (backup.plainFile ? '' : '\\n\\nThis is an older backup, so the file is a guess. If you end up here again, make a new backup.'));
     }
-
-    return imported;
-  }
-
-  // ── UI ──
-  const panel = document.createElement('div');
-  panel.id = 'injector-ls-restore';
-  panel.style.cssText = \`
-    position:fixed;inset:0;background:rgba(13,13,13,.5);
-    display:flex;align-items:center;justify-content:center;z-index:999999;
-    font-family:system-ui,sans-serif;
-  \`;
-  panel.innerHTML = html(\`
-    <div style="background:#e4e4e1;border:1px solid #8a8a85;border-radius:0;
-      padding:24px;width:min(520px,95vw)">
-
-      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:16px">
-        <div style="font-size:16px;font-weight:700;color:#0d0d0d">Local Storage Restore</div>
-        <button id="wc-im-close" type="button" aria-label="Close" style="cursor:pointer;background:none;border:0;padding:4px 8px;color:#0d0d0d;font-size:20px;line-height:1">×</button>
-      </div>
-
-      <div style="background:#d4d4cf;border:1px solid #8a8a85;
-        border-radius:0;padding:10px 13px;margin-bottom:16px;font-size:12px;color:#4a4a47;line-height:1.6">
-        Only backups created for this exact site origin can be restored. Existing keys with the same name will be replaced. Only import backups you created or received from a source you trust.
-      </div>
-
-      <label style="display:block;font-size:13px;font-weight:600;color:#0d0d0d;margin-bottom:10px">
-        Choose the backup file
-        <input id="wc-im-file" type="file" accept=".json,application/json" style="display:block;margin-top:6px;font-size:13px">
-      </label>
-      <div style="font-size:13px;font-weight:600;color:#0d0d0d;margin-bottom:6px">or paste its contents</div>
-      <textarea id="wc-im-input" placeholder="Paste backup JSON" style="box-sizing:border-box;width:100%;height:100px;
-        background:#f1f1ee;border:1px solid #8a8a85;border-radius:0;
-        padding:10px;color:#0d0d0d;font-family:ui-monospace,monospace;font-size:11px;
-        resize:none;outline:none;line-height:1.5;margin-bottom:8px"></textarea>
-
-      <div id="wc-im-preview" style="display:none;background:#f1f1ee;border:1px solid #8a8a85;
-        border-radius:0;padding:12px;margin-bottom:12px;font-size:12px;color:#4a4a47;line-height:1.7"></div>
-
-      <div id="wc-im-domain-warn" style="display:none;background:#ff6b1a;
-        border:1px solid #0d0d0d;border-radius:0;padding:10px 13px;
-        margin-bottom:12px;font-size:12px;color:#0d0d0d"></div>
-
-      <div style="display:flex;gap:8px">
-        <button id="wc-im-preview-btn" style="flex:1;padding:10px;background:#f1f1ee;
-          border:1px solid #8a8a85;border-radius:0;color:#0d0d0d;font-size:13px;cursor:pointer">
-          Validate backup
-        </button>
-        <button id="wc-im-apply" disabled style="flex:2;padding:10px;background:#d4d4cf;
-          border:1px solid #8a8a85;border-radius:0;color:#565652;font-weight:700;font-size:13px;cursor:not-allowed;
-          transition:all .2s">
-          Restore and reload
-        </button>
-      </div>
-    </div>
-  \`);
-
-  document.body.appendChild(panel);
-  const $ = (selector) => panel.querySelector(selector);
-  $('#wc-im-close').onclick = () => panel.remove();
-  panel.addEventListener('click', e => { if (e.target === panel) panel.remove(); });
-
-  let parsedPayload = null;
-
-  const setReady = (ready) => {
-    const button = $('#wc-im-apply');
-    button.disabled = !ready;
-    button.style.background = ready ? '#ff6b1a' : '#d4d4cf';
-    button.style.color = ready ? '#0d0d0d' : '#565652';
-    button.style.cursor = ready ? 'pointer' : 'not-allowed';
-  };
-
-  $('#wc-im-file').onchange = async (event) => {
-    const file = event.target.files[0];
-    if (!file) return;
-    $('#wc-im-input').value = await file.text();
-    $('#wc-im-preview-btn').click();
-  };
-  $('#wc-im-input').oninput = () => { parsedPayload = null; setReady(false); };
-
-  $('#wc-im-preview-btn').onclick = () => {
-    const raw = $('#wc-im-input').value.trim();
-    setReady(false);
-    $('#wc-im-domain-warn').style.display = 'none';
-    if (!raw) return;
-
-    try {
-      parsedPayload = JSON.parse(raw);
-      if (!parsedPayload || parsedPayload.schema !== 'injector-storage-backup' || parsedPayload.version !== 1 || !parsedPayload.localStorage || typeof parsedPayload.localStorage !== 'object') {
-        throw new Error('This is not a valid Local Storage Backup file.');
-      }
-    } catch (error) {
-      const preview = $('#wc-im-preview');
-      preview.style.display = 'block';
-      preview.textContent = error.message;
-      preview.style.color = '#b3261e';
-      return;
+    ready = items;
+    apply.disabled = false;
+    {
+      const n = Object.keys(items).length;
+      say('Ready: ' + n + (n === 1 ? ' item' : ' items') + ' for ' + backup.origin + '.');
     }
-
-    const ls = Object.keys(parsedPayload.localStorage || {}).length;
-    const srcOrigin = parsedPayload.origin;
-
-    const preview = $('#wc-im-preview');
-    preview.style.display = 'block';
-    preview.style.color = '#4a4a47';
-    preview.textContent = '';
-    const heading = document.createElement('div');
-    heading.style.cssText = 'margin-bottom:8px;font-weight:600;color:#0d0d0d';
-    heading.textContent = 'Backup ready';
-    const originRow = document.createElement('div');
-    originRow.textContent = 'Origin: ' + String(srcOrigin);
-    const storageRow = document.createElement('div');
-    storageRow.textContent = 'LocalStorage: ' + ls + ' keys';
-    preview.append(heading, originRow, storageRow);
-    const domainWarn = $('#wc-im-domain-warn');
-    if (srcOrigin !== origin) {
-      domainWarn.style.display = 'block';
-      domainWarn.textContent = 'This backup belongs to ' + String(srcOrigin) + ' and cannot be restored here.';
-      return;
-    }
-    domainWarn.style.display = 'none';
-
-    setReady(true);
+  };
+  text.oninput = check;
+  file.onchange = async () => {
+    if (!file.files[0]) return;
+    text.value = await file.files[0].text();
+    check();
+  };
+  apply.onclick = () => {
+    if (!ready) return;
+    const items = Object.entries(ready);
+    const write = () => items.filter(([key, value]) => {
+      try { localStorage.setItem(key, value); } catch (e) { return true; }
+      return false;
+    }).length;
+    const skipped = write();
+    apply.disabled = true;
+    say('Restored.' + (skipped ? ' ' + skipped + ' items did not fit.' : '') + (plainPage ? ' Opening the site…' : ' Reloading…'));
+    setTimeout(() => {
+      // The app is still running and may have put its own values back, also
+      // while it closes.
+      write();
+      window.addEventListener('pagehide', write);
+      if (plainPage) location.assign('/');
+      else location.reload();
+    }, 1200);
   };
 
-  $('#wc-im-apply').onclick = () => {
-    if (!parsedPayload || parsedPayload.origin !== origin) return;
-    const result = applySession(parsedPayload);
-
-    const applyBtn = $('#wc-im-apply');
-    applyBtn.textContent = 'Restored ' + result.localStorage + ' items. Reloading...';
-    applyBtn.disabled = true;
-
-    setTimeout(() => location.reload(), 1200);
-  };
+  const paste = make('details', {}, make('summary', {}, 'Or paste its contents'), text);
+  show('Local Storage',
+    make('section', {}, make('h3', {}, 'Back up'),
+      ...(count
+        ? [make('p', {}, count + (count === 1 ? ' item' : ' items') + ' on ' + location.host + '. Keep the file to yourself: it can hold sign-in details.'),
+          make('div', { className: 'do' }, download, copy)]
+        : [make('p', {}, 'Nothing is stored on ' + location.host + ' yet.')])),
+    make('section', {}, make('h3', {}, 'Restore'),
+      make('p', {}, 'Use a backup of this same site that you made yourself. Items with the same name are replaced.'),
+      make('label', { htmlFor: 'wc-im-file' }, 'Choose the backup file'), file, paste, note,
+      make('div', { className: 'do' }, apply, go)));
 })();`,
   },
 
@@ -1168,29 +2127,50 @@ const SCRIPT_TEMPLATES = {
     description:
       "Send a test message through Injector's approved request API. Add your bot token and chat ID before enabling it.",
     category: "Notifications",
+    version: 1,
     verified: true,
     executionContext: "isolated",
     networkPermissions: ["https://api.telegram.org"],
     code: `(async function telegramNotificationSample() {
   'use strict';
 
-  // Create a bot with @BotFather, then replace both values below.
+  // Create a bot with @BotFather and send it any message, then replace both values.
   const BOT_TOKEN = 'PASTE_YOUR_BOT_TOKEN';
   const CHAT_ID = 'PASTE_YOUR_CHAT_ID';
 
-  if (BOT_TOKEN.startsWith('PASTE_') || CHAT_ID.startsWith('PASTE_')) {
-    console.warn('[Injector] Add your Telegram bot token and chat ID first.');
+  // One message per visit, not one for every page an app shows. Run in the
+  // popup always sends.
+  const manual = typeof injectorRun !== 'undefined' && injectorRun.manual;
+  if (window.__injectorTelegram && !manual) return;
+  window.__injectorTelegram = true;
+
+  /** A short message in the corner of the page. */
+  const say = (text) => {
+    console.log('[Injector] ' + text);
+    document.getElementById('injector-telegram')?.remove();
+    const note = document.createElement('div');
+    note.id = 'injector-telegram';
+    note.setAttribute('role', 'status');
+    note.style.cssText = 'all:initial;position:fixed;left:16px;bottom:16px;z-index:2147483646;max-width:360px;padding:12px 14px;border:1.5px solid #0d0d0d;background:#e4e4e1;color:#0d0d0d;font:14px/1.45 system-ui,sans-serif';
+    note.textContent = text;
+    document.body.append(note);
+    setTimeout(() => note.remove(), 8000);
+  };
+
+  if (/^PASTE_/.test(BOT_TOKEN) || /^PASTE_/.test(CHAT_ID)) {
+    say('Telegram: add your bot token and chat ID at the top of the script first.');
     return;
   }
 
   // Telegram rejects the whole message if a title contains a bare < or &.
-  const safe = (text) => text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const safe = (text) => String(text).slice(0, 1000).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
 
   const message = [
     '<b>Injector test message</b>',
     'Page: ' + safe(document.title),
-    'URL: ' + safe(location.href),
-    'Sent: ' + new Date().toLocaleString(),
+    // Without the part after "?", which can hold private codes.
+    'URL: ' + safe(location.origin + location.pathname),
+    'Sent: ' + safe(new Date().toLocaleString()),
   ].join('\\n');
 
   try {
@@ -1203,13 +2183,20 @@ const SCRIPT_TEMPLATES = {
     if (!response.ok) {
       throw new Error((response.data && response.data.description) || 'HTTP ' + response.status);
     }
-    console.log('[Injector] Telegram notification sent');
+    say('Telegram: message sent.');
   } catch (error) {
-    console.error('[Injector] Telegram notification failed:', error.message);
+    say('Telegram: not sent. ' + error.message);
   }
 })();`,
   },
 };
+
+// The first line of every script says which template it came from. It stays with
+// the code when someone copies, exports or edits it, so a newer version can be
+// offered later. Raise "version" whenever you change the code of a template.
+Object.entries(SCRIPT_TEMPLATES).forEach(([id, template]) => {
+  template.code = `// Injector template: ${id} v${template.version}\n${template.code.trim()}`;
+});
 
 // Export for Node.js / module environment
 if (typeof module !== "undefined" && module.exports) {

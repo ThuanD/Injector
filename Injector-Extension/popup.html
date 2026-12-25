@@ -18,67 +18,13 @@
     </header>
 
     <main id="site">
-      <div class="tabs seg" role="tablist" aria-label="Tools for this site">
-        <button class="tab active" type="button" role="tab" aria-selected="true" aria-controls="panel-scripts" data-tab="scripts">Scripts</button>
-        <button class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-hide" data-tab="hide">Hide</button>
-        <button class="tab" type="button" role="tab" aria-selected="false" aria-controls="panel-autoscroll" data-tab="autoscroll">Scroll</button>
+      <div class="search" id="searchWrap" hidden>
+        <i data-icon="search"></i>
+        <input type="search" class="field" id="searchInput" placeholder="Find a script" aria-label="Find a script" spellcheck="false" autocomplete="off" />
       </div>
-
-      <section class="panel active" id="panel-scripts" role="tabpanel" aria-label="Scripts">
-        <div class="search" id="searchWrap" hidden>
-          <i data-icon="search"></i>
-          <input type="search" class="field" id="searchInput" placeholder="Find a script" aria-label="Find a script" spellcheck="false" autocomplete="off" />
-        </div>
-        <ul class="scripts" id="scriptsList"></ul>
-        <div class="pair"><button class="btn main" id="askBtn" type="button"><i data-icon="spark"></i>Ask AI for a script</button><button class="btn" id="addBtn" type="button"><i data-icon="plus"></i>Write one</button></div>
-      </section>
-
-      <section class="panel" id="panel-hide" role="tabpanel" aria-label="Hide">
-        <label class="onoff">
-          <span><strong>Hide things on this site</strong><small>Applied right away and every time you come back.</small></span>
-          <input type="checkbox" class="switch" id="hideToggle" />
-        </label>
-        <button class="btn main wide pick" id="pickBtn" type="button"><i data-icon="target"></i>Point at something to hide</button>
-        <div class="chips" role="group" aria-label="What to hide">
-          <button type="button" class="chip" data-preset="ads">Ads</button>
-          <button type="button" class="chip" data-preset="cookies">Cookie banners</button>
-          <button type="button" class="chip" data-preset="newsletters">Newsletter pop-ups</button>
-          <button type="button" class="chip" data-add="video">Videos</button>
-          <button type="button" class="chip" data-add="img">Images</button>
-          <button type="button" class="chip" data-add="iframe">Embedded frames</button>
-          <button type="button" class="chip" data-add="a">Links</button>
-        </div>
-        <details class="custom" id="customSelectors">
-          <summary>Your own CSS selectors</summary>
-          <textarea class="field code" id="hideInput" rows="4" spellcheck="false" aria-label="CSS selectors, separated by commas" placeholder=".sidebar, #promo, [data-ad]"></textarea>
-          <p class="note" id="hideNote">Separate them with commas.</p>
-          <button class="btn main wide" id="saveHideBtn" type="button" disabled>Apply</button>
-        </details>
-      </section>
-
-      <section class="panel" id="panel-autoscroll" role="tabpanel" aria-label="Scroll">
-        <label class="onoff">
-          <span><strong>Scroll this site for me</strong><small>Press Esc on the page to pause.</small></span>
-          <input type="checkbox" class="switch" id="autoScrollToggle" />
-        </label>
-        <fieldset>
-          <legend>Mode</legend>
-          <div class="seg">
-            <button type="button" class="as-mode-btn" data-mode="smooth">Smooth</button>
-            <button type="button" class="as-mode-btn" data-mode="step">Step</button>
-            <button type="button" class="as-mode-btn" data-mode="loop">Loop</button>
-          </div>
-        </fieldset>
-        <fieldset>
-          <legend>Direction</legend>
-          <div class="seg">
-            <button type="button" class="as-dir-btn" data-dir="down">Down</button>
-            <button type="button" class="as-dir-btn" data-dir="up">Up</button>
-          </div>
-        </fieldset>
-        <label class="speed" for="asSpeedSlider"><span>Speed</span><output id="asSpeedValue">120 px/s</output></label>
-        <input type="range" id="asSpeedSlider" min="20" max="800" step="10" value="120" />
-      </section>
+      <ul class="scripts" id="scriptsList"></ul>
+      <button class="btn main wide" id="askBtn" type="button"><i data-icon="spark"></i>Ask AI for a script</button>
+      <div class="pair"><button class="btn" id="templatesBtn" type="button"><i data-icon="grid"></i>Use a template</button><button class="btn" id="addBtn" type="button"><i data-icon="plus"></i>Write one</button></div>
     </main>
 
     <section class="blocked" id="blocked" hidden>

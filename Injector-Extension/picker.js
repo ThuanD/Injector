@@ -1,5 +1,5 @@
 /**
- * Point at a part of the page. Used by Hide, by Ask AI and by the landing page.
+ * Point at a part of the page. Used by Ask AI and by the landing page.
  * The page itself never sees the clicks made while picking.
  */
 const InjectorPicker = (() => {
@@ -159,10 +159,18 @@ const InjectorPicker = (() => {
       root.append(sheet, box, tip, help);
       document.documentElement.appendChild(host);
 
+      // An embedded frame keeps the mouse to itself. While picking, frames let it
+      // through, except for the moment we ask what is under it.
+      const through = new CSSStyleSheet();
+      through.replaceSync("iframe, object, embed { pointer-events: none !important; }");
+      document.adoptedStyleSheets = [...document.adoptedStyleSheets, through];
+
       let current = null;
       const mine = (event) => event.composedPath().includes(host);
       const target = (x, y) => {
+        through.disabled = true;
         const el = document.elementFromPoint(x, y);
+        through.disabled = false;
         return !el || el === host || el === document.documentElement || el === document.body ? null : el;
       };
       const show = (el) => {
@@ -223,6 +231,7 @@ const InjectorPicker = (() => {
       function stop(result) {
         Object.entries(on).forEach(([name, fn]) => window.removeEventListener(name, fn, wide));
         quiet.forEach((name) => window.removeEventListener(name, swallow, wide));
+        document.adoptedStyleSheets = [...document.adoptedStyleSheets].filter((s) => s !== through);
         host.remove();
         stopCurrent = null;
         resolve(result);

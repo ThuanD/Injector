@@ -1,53 +1,12 @@
-/** Ready-made selector lists for the Hide tab. */
-const HIDE_PRESETS = {
-  // Whole-word matches only: "[id*=ad-]" also hits "thread-1" and "upload-area".
-  ads: [
-    'ins.adsbygoogle', '[data-ad]', '[data-ad-slot]', '[data-google-query-id]',
-    '[id^="google_ads"]', '[id^="div-gpt-ad"]', '[id^="ad-"]', '[id^="ads-"]',
-    '[id$="-ad"]', '[id$="-ads"]', '[id*="-ad-"]', '[id*="_ad_"]',
-    '[class~="ad"]', '[class~="ads"]', '[class^="ad-"]', '[class*=" ad-"]',
-    '[class^="ads-"]', '[class*=" ads-"]', '[class*="-ads"]',
-    '[class*="-ad-"]', '[class*="advert"]', '[class*="banner-ad"]', '[class*="sponsored"]',
-    '[class*="promo-banner"]', '[class*="sticky-ad"]',
-  ],
-  cookies: [
-    '[class*="cookie-banner"]', '[id*="cookie-banner"]',
-    '[class*="cookie-consent"]', '[id*="cookie-consent"]',
-    '[class*="gdpr"]', '[id*="gdpr"]',
-    '#onetrust-banner-sdk', '#CybotCookiebotDialog', '.cc-window',
-  ],
-  newsletters: [
-    '[class*="newsletter-modal"]', '[id*="newsletter-modal"]',
-    '[class*="subscribe-modal"]', '[id*="subscribe-modal"]',
-    '[class*="signup-modal"]', '[class*="email-capture"]',
-    '[class*="popup-newsletter"]',
-  ],
-};
-
-/** The list used up to 2.1.1, so sites saved with it can be recognised. */
-const OLD_ADS = [
-  '[id*="ad-"]', '[id*="-ad"]', '[id*="_ad"]',
-  '[id*="ads"]', '[id*="banner"]', '[id*="popup"]',
-  '[class*="advert"]', '[class*="ads-"]', '[class*="-ads"]',
-  '[class*="ad-container"]', '[class*="ad-wrapper"]',
-  '[class*="banner-ads"]', '[class*="sponsored"]',
-  '[class*="promo-banner"]', '[class*="sticky-ad"]',
-  '[data-ad]', '[data-ad-slot]', '[data-google-query-id]',
-  'ins.adsbygoogle',
-];
-
+/** The popup: the scripts for the site you are on. */
 class PopupManager {
   constructor() {
     this.scripts = {};
     this.lastRun = {};
     this.query = "";
     this.tab = null;
-    this.scroll = { enabled: false, mode: "smooth", dir: "down", speed: 120, stepPx: 200 };
     InjectorUI.paintIcons();
-    this.setupTabs();
     this.setupScripts();
-    this.setupHide();
-    this.setupScroll();
     this.load();
   }
 
@@ -76,65 +35,14 @@ class PopupManager {
     this.$("siteUrl").textContent = this.host.replace(/^www\./, "");
     this.$("siteUrl").title = url;
 
-    const [hide, scroll] = await Promise.all([
-      InjectorUI.send({ action: "getHiddenSettings", hostname: this.host }),
-      InjectorUI.send({ action: "getAutoScrollSettings", hostname: this.host }),
-      this.loadScripts(),
-    ]);
-    this.$("hideToggle").checked = Boolean(hide.settings?.enabled);
-    this.$("hideInput").value = this.savedSelectors = hide.settings?.selectors || "";
-    Object.assign(this.scroll, scroll.settings);
-    this.drawHide();
-    this.drawScroll();
+    await this.loadScripts();
   }
 
-  /** One line under the site name: everything Injector is doing here. */
+  /** One line under the site name. The header turns orange when a script is on. */
   drawState() {
-    const running = this.matching().filter((s) => s.enabled !== false).length;
-    const hiding = this.$("hideToggle").checked && this.$("hideInput").value.trim() !== "";
-    const parts = [];
-    if (running) parts.push(`${running} script${running > 1 ? "s" : ""} on`);
-    if (hiding) parts.push("hiding things");
-    if (this.scroll.enabled) parts.push("scrolling");
-    const text = parts.join(", ") || "Nothing changed here";
-    this.$("siteState").textContent = text[0].toUpperCase() + text.slice(1);
-
-    const live = { scripts: running > 0, hide: hiding, autoscroll: this.scroll.enabled };
-    document.querySelectorAll(".tab").forEach((t) => t.classList.toggle("on", live[t.dataset.tab]));
-    this.$("panel-hide").classList.toggle("hiding", hiding);
-    document.body.classList.toggle("live", parts.length > 0);
-  }
-
-  /** Tell the open page about a change. Pages opened before install do not listen. */
-  tellPage(message) {
-    chrome.tabs.sendMessage(this.tab.id, message).catch(() => {
-      InjectorUI.toast("Saved. Reload the page to see it.");
-    });
-  }
-
-  /* ── TABS ── */
-  setupTabs() {
-    const tabs = [...document.querySelectorAll(".tab")];
-    const show = (tab) => {
-      tabs.forEach((t) => {
-        const active = t === tab;
-        t.classList.toggle("active", active);
-        t.setAttribute("aria-selected", String(active));
-        t.tabIndex = active ? 0 : -1;
-        this.$(`panel-${t.dataset.tab}`).classList.toggle("active", active);
-      });
-    };
-    tabs.forEach((tab, i) => {
-      tab.addEventListener("click", () => show(tab));
-      tab.addEventListener("keydown", (e) => {
-        const step = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
-        if (!step) return;
-        const next = tabs[(i + step + tabs.length) % tabs.length];
-        show(next);
-        next.focus();
-      });
-    });
-    show(tabs[0]);
+    const on = this.matching().filter((s) => s.enabled !== false).length;
+    this.$("siteState").textContent = on ? `${on} script${on > 1 ? "s" : ""} on` : "Nothing running here";
+    document.body.classList.toggle("live", on > 0);
   }
 
   /* ── SCRIPTS ── */
@@ -143,6 +51,9 @@ class PopupManager {
     this.$("blockedManage").addEventListener("click", () => this.openManager());
     this.$("addBtn").addEventListener("click", () =>
       this.openManager("?action=add&site=" + encodeURIComponent(this.host || "")),
+    );
+    this.$("templatesBtn").addEventListener("click", () =>
+      this.openManager("?tab=templates&site=" + encodeURIComponent(this.host || "")),
     );
     this.$("askBtn").addEventListener("click", () => {
       const query = new URLSearchParams({ tab: "ask", page: this.tab.id, url: this.tab.url, title: this.tab.title || "" });
@@ -180,9 +91,7 @@ class PopupManager {
       item.className = "empty";
       item.innerHTML = all.length
         ? `<h2>No script matches</h2><p>Try another word.</p>`
-        : `<h2>No scripts for this site</h2><p>Start from a ready-made template, or write your own.</p>
-           <button class="btn" type="button">Browse templates</button>`;
-      item.querySelector("button")?.addEventListener("click", () => this.openManager("?tab=templates"));
+        : `<h2>No scripts for this site</h2><p>Injector changes nothing until you add one.</p>`;
       list.appendChild(item);
     } else {
       found.forEach((script) => list.appendChild(this.row(script)));
@@ -251,114 +160,6 @@ class PopupManager {
     if (!yes) return;
     const res = await InjectorUI.send({ action: "deleteScript", scriptId: script.id });
     InjectorUI.toast(res.error || "Deleted", res.error ? "error" : "");
-  }
-
-  /* ── HIDE ── */
-  setupHide() {
-    const input = this.$("hideInput");
-    this.$("pickBtn").addEventListener("click", async () => {
-      try {
-        await chrome.tabs.sendMessage(this.tab.id, { action: "pickToHide" });
-        window.close();
-      } catch {
-        InjectorUI.toast("Reload the page first, then try again.", "error");
-      }
-    });
-    this.$("hideToggle").addEventListener("change", () => this.saveHide());
-    this.$("saveHideBtn").addEventListener("click", () => {
-      this.$("hideToggle").checked = true;
-      this.saveHide();
-    });
-    input.addEventListener("input", () => this.drawHide());
-
-    document.querySelectorAll(".chip").forEach((chip) => {
-      chip.addEventListener("click", () => {
-        const current = InjectorMatch.splitSelectors(input.value);
-        const items = this.chipItems(chip);
-        const next = this.chipOn(chip, current)
-          ? current.filter((c) => !items.includes(c) && !(chip.dataset.preset === "ads" && OLD_ADS.includes(c)))
-          : [...new Set([...current, ...items])];
-        // Picking something to hide means you want it hidden now.
-        if (next.length > current.length) this.$("hideToggle").checked = true;
-        input.value = next.join(", ");
-        this.saveHide();
-      });
-    });
-  }
-
-  chipItems(chip) {
-    return chip.dataset.preset ? HIDE_PRESETS[chip.dataset.preset] : [chip.dataset.add];
-  }
-
-  chipOn(chip, current) {
-    const has = (items) => items.every((i) => current.includes(i));
-    return has(this.chipItems(chip)) || (chip.dataset.preset === "ads" && has(OLD_ADS));
-  }
-
-  drawHide() {
-    const text = this.$("hideInput").value;
-    const current = InjectorMatch.splitSelectors(text);
-    document.querySelectorAll(".chip").forEach((chip) =>
-      chip.setAttribute("aria-pressed", String(this.chipOn(chip, current))),
-    );
-    const wrong = current.filter((s) => !InjectorMatch.isSelector(s));
-    const note = this.$("hideNote");
-    note.classList.toggle("error", wrong.length > 0);
-    note.textContent = wrong.length
-      ? `Not a valid selector, so it is skipped: ${wrong.join(", ")}`
-      : "Separate them with commas.";
-    this.$("saveHideBtn").disabled = text.trim() === (this.savedSelectors || "").trim();
-    this.drawState();
-  }
-
-  async saveHide() {
-    const settings = {
-      enabled: this.$("hideToggle").checked,
-      selectors: this.$("hideInput").value.trim(),
-    };
-    const res = await InjectorUI.send({ action: "saveHiddenSettings", hostname: this.host, settings });
-    if (res.error) return InjectorUI.toast(res.error, "error");
-    this.savedSelectors = settings.selectors;
-    this.drawHide();
-    this.tellPage({ action: "applyHiddenSettings", settings });
-  }
-
-  /* ── SCROLL ── */
-  setupScroll() {
-    const slider = this.$("asSpeedSlider");
-    const change = (patch) => {
-      Object.assign(this.scroll, patch);
-      this.drawScroll();
-      this.saveScroll();
-    };
-    this.$("autoScrollToggle").addEventListener("change", (e) => change({ enabled: e.target.checked }));
-    document.querySelectorAll(".as-mode-btn").forEach((b) => b.addEventListener("click", () => change({ mode: b.dataset.mode })));
-    document.querySelectorAll(".as-dir-btn").forEach((b) => b.addEventListener("click", () => change({ dir: b.dataset.dir })));
-    slider.addEventListener("input", () => {
-      this.scroll.speed = Number(slider.value);
-      this.drawScroll();
-    });
-    // Save on release, not on every pixel of the drag.
-    slider.addEventListener("change", () => this.saveScroll());
-  }
-
-  drawScroll() {
-    const s = this.scroll;
-    this.$("autoScrollToggle").checked = Boolean(s.enabled);
-    this.$("asSpeedSlider").value = s.speed;
-    this.$("asSpeedValue").textContent = `${s.speed} px/s`;
-    const press = (selector, key) =>
-      document.querySelectorAll(selector).forEach((b) => b.setAttribute("aria-pressed", String(b.dataset[key] === s[key])));
-    press(".as-mode-btn", "mode");
-    press(".as-dir-btn", "dir");
-    this.drawState();
-  }
-
-  async saveScroll() {
-    const settings = { ...this.scroll };
-    const res = await InjectorUI.send({ action: "saveAutoScrollSettings", hostname: this.host, settings });
-    if (res.error) return InjectorUI.toast(res.error, "error");
-    this.tellPage({ action: "applyAutoScrollSettings", settings });
   }
 }
 

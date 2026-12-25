@@ -65,9 +65,9 @@ jobs:
           
           ⚡ **Features:**
           - Auto-inject JavaScript on matching websites
-          - 6 maintained script templates
+          - 8 maintained script templates
           - AI-assisted script generation
-          - Built-in Hide Elements and Auto-Scroll tools
+          - Hide Elements and Auto-Scroll, now as templates
           - Approved API requests and webhooks for isolated scripts
           - Script backup and import via JSON
           
