@@ -46,11 +46,50 @@ const InjectorPrompt = (() => {
   work();
 })();`;
 
+  // Short, but complete: an AI only knows about these from here.
+  const UI_DOC = `// A window with a form. The first button is the main one; Enter presses it.
+const win = Injector.ui.panel({
+  title: 'Price notes',               // required
+  text: 'Optional explanation',
+  at: 'bottom-right',                 // or top-left, top-right, bottom-left
+  fields: {                           // name: 'Label', or an object
+    note: 'Note',
+    limit: { label: 'Remind me below', type: 'number', value: 100, hint: 'In euros', required: true },
+    size: { label: 'Size', options: ['S', 'M'] },   // a select; also ['value', 'Label'] pairs
+    always: { label: 'On every visit', value: true }, // a checkbox
+  },                                  // types: text, number, password, email, url, date, time, color, range, checkbox, select, textarea
+  buttons: { Save: async (values) => { /* values.note, values.limit … */ }, Close: () => win.close() },
+  content: null,                      // an element of your own, if needed
+  onClose: () => {},
+});
+win.values(); win.set({ note: 'Hi' }); win.say('Saved'); win.close();
+
+// A floating button, or one right after an element of the page
+const btn = Injector.ui.button('Copy table', async () => {}, { at: 'bottom-right' }); // or { after: element }
+btn.label('Copied'); btn.remove();
+
+Injector.ui.toast('Done.');           // or toast('Removed.', { button: 'Undo', run: () => {}, seconds: 8 })
+Injector.ui.tooltip(element, 'Text shown on hover'); // null removes it
+const yes = await Injector.ui.confirm({ title: 'Delete all?', text: 'You cannot undo this.', yes: 'Delete', danger: true });
+Injector.ui.accent('#0a7d5a');        // only if I ask for another colour`;
+  const DOCS = {
+    store: `// Kept for this script only, up to 1 MB. The website cannot read it.
+await Injector.store.get('notes', []); // the second value is used when there is nothing yet
+await Injector.store.set('notes', [{ text: 'Hi' }]); // anything JSON can hold
+await Injector.store.remove('notes');`,
+    notify: `// A notification of the computer, at most 10 a minute. A click on it opens this tab.
+await Injector.notify({ title: 'Back in stock', message: 'Blue shoes, size 42' });`,
+    download: `// Saves to the Downloads folder. Works for files that fetch cannot read.
+await Injector.download({ url: image.src, filename: 'photo.jpg' });
+await Injector.download({ text: 'a,b\\n1,2', filename: 'table.csv' });`,
+  };
+
   /**
    * @param {{wish: string, url?: string, pattern?: string, title?: string,
-   *          parts?: {selector: string, inside: string, html: string}[], api?: boolean}} input
+   *          parts?: {selector: string, inside: string, html: string}[], needs?: ("request"|"store"|"notify"|"download")[]}} input
    */
-  function build({ wish, url = "", pattern = "", title = "", parts = [], api = false }) {
+  function build({ wish, url = "", pattern = "", title = "", parts = [], needs = [] }) {
+    const api = needs.includes("request");
     const out = [];
     out.push("Write one JavaScript user script for my browser. It is run by Injector, a Chrome extension that adds my script to pages I choose.");
     out.push(`## What I want\n${wish.trim() || "[describe what the website should do]"}`);
@@ -88,25 +127,31 @@ const InjectorPrompt = (() => {
         : "You cannot see the page. Prefer ids, roles, labels and data attributes, and tell me in a comment which selector to check if it does not match.",
       "Put anything I may want to change in constants at the top, each with a short comment.",
       "Some sites block innerHTML. Create elements with document.createElement and textContent.",
-      "If you add something visible, such as a button or a panel, put it in a shadow root with its own sheet in root.adoptedStyleSheets, so the site’s CSS cannot break it. Keep it small, readable and out of the way.",
-      "To remember something between visits, use localStorage with a key that starts with the script’s ID.",
+      "For anything visible, such as a button, a window or a message, use the Injector.ui functions below instead of building your own. If they cannot do it, use a shadow root with its own sheet in root.adoptedStyleSheets.",
+      needs.includes("store")
+        ? "To remember something between visits, use Injector.store, described below."
+        : "To remember something between visits, use localStorage with a key that starts with the script’s ID.",
       "injectorRun.manual is true when I pressed Run in the extension, and false when the script started by itself. Use it if pressing Run should do something, such as open a panel again. Check it before the line that stops a second run.",
-      "A script cannot: work inside an embedded frame from another website, run before the page’s own code, run while no tab is open, read HttpOnly cookies, or save a file whose server refuses scripts. Sound only plays after I have clicked on the page. If the request needs one of these, say so and offer the closest thing that works.",
+      `A script cannot: work inside an embedded frame from another website, run before the page’s own code, run while no tab is open, or read HttpOnly cookies.${needs.includes("download") ? "" : " It also cannot save a file whose server refuses scripts, unless I tick “Save files to your computer” in Injector and ask again."}${needs.includes("notify") ? "" : " For notifications I have to tick “Show notifications” there."} Sound only plays after I have clicked on the page. If the request needs one of these, say so and offer the closest thing that works.`,
       "Do not use GM_ functions or chrome.* APIs; they do not exist here.",
     ];
+    if (needs.length) {
+      rules.push("This script runs in an isolated world: it can read and change the DOM, but it cannot see the page’s own JavaScript variables or functions.");
+    }
     if (api) {
       rules.push(
-        "To call an API, use await Injector.request({ url, method, headers, body }). It resolves to { ok, status, headers, data }. Do not use fetch or XMLHttpRequest for this. The script then runs in an isolated world, so it can use the DOM but not the page’s own JavaScript variables.",
+        "To call an API, use await Injector.request({ url, method, headers, body }). It resolves to { ok, status, headers, data }. Do not use fetch or XMLHttpRequest for this.",
         "Injector.request cannot set User-Agent, Cookie, Origin or Referer, and it sends no cookies. If the API needs one of those, say so.",
         "List the addresses the script calls in a comment, such as https://api.example.com. I have to approve each one.",
         "Never write a real key or token into the code. Leave a clearly named constant for me to fill in.",
       );
     } else {
       rules.push(
-        "Do not call other websites with fetch; most sites block it. If the request needs an API or webhook, tell me to tick “It needs to call an API or webhook” in Injector and ask again.",
+        "Do not call other websites with fetch; most sites block it. If the request needs an API or webhook, tell me to tick “Call an API or webhook” in Injector and ask again.",
       );
     }
     out.push(`## Rules\n${rules.map((r) => `- ${r}`).join("\n")}`);
+    out.push(`## Ready-made functions\nInjector gives the script these. Do not define or import them.\n\`\`\`js\n${[UI_DOC, ...needs.map((name) => DOCS[name]).filter(Boolean)].join("\n\n")}\n\`\`\`\nThey throw an Error with a readable message when something goes wrong. An error inside a panel button is shown in the panel by itself. A panel or button with the same name replaces the earlier one.`);
     out.push(`## Skeleton\nStart from this and replace the example parts:\n\`\`\`js\n${SKELETON}\n\`\`\``);
     out.push("## Answer format\nOne JavaScript code block and nothing else, with the CSS inside it. Its first line is a comment with a short name for the script:\n// Name: Hide the sidebar");
     return out.join("\n\n");

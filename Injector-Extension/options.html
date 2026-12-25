@@ -62,7 +62,14 @@
             <ul class="parts" id="parts"></ul>
             <button class="btn" type="button" id="pickParts"><i data-icon="target"></i><span>Point at it on the page</span></button>
 
-            <label class="check api"><input type="checkbox" id="askApi" /><span>It needs to call an API or webhook</span></label>
+            <fieldset class="needs" id="askNeeds">
+              <legend>Does it need more than the page?</legend>
+              <label class="check"><input type="checkbox" id="askApi" value="request" /><span>Call an API or webhook</span></label>
+              <label class="check"><input type="checkbox" value="store" /><span>Remember things the website cannot see</span></label>
+              <label class="check"><input type="checkbox" value="notify" /><span>Show notifications</span></label>
+              <label class="check"><input type="checkbox" value="download" /><span>Save files to your computer</span></label>
+              <p class="hint" id="needsHint" hidden>These need “Allow User Scripts”. Turn it on in <button class="link" type="button" data-go="settings">Settings</button>.</p>
+            </fieldset>
           </form>
 
           <aside class="sheet" aria-label="Your prompt">
@@ -118,8 +125,23 @@
             <p>Open <button class="link" type="button" data-go="ask">Ask AI</button>, say what you want, and point at the part of the page you mean. Copy the prompt into ChatGPT, Claude or Gemini, then paste the reply back.</p>
           </section>
           <section>
-            <h2>Calling an API or webhook</h2>
-            <p>In a script’s advanced options, choose the isolated world and list the addresses it may contact. Then call <code>Injector.request({ url, method, headers, body })</code>. This needs “Allow User Scripts”, which you turn on in <button class="link" type="button" data-go="settings">Settings</button>.</p>
+            <h2>Functions for your scripts</h2>
+            <table>
+              <thead><tr><th scope="col">Write this</th><th scope="col">To</th></tr></thead>
+              <tbody>
+                <tr><td><code>Injector.ui.panel({ title, fields, buttons })</code></td><td>Show a window with a form</td></tr>
+                <tr><td><code>Injector.ui.button(label, run)</code></td><td>Add a button to the page</td></tr>
+                <tr><td><code>Injector.ui.toast(text)</code></td><td>Show a short message</td></tr>
+                <tr><td><code>Injector.ui.tooltip(element, text)</code></td><td>Explain something on hover</td></tr>
+                <tr><td><code>await Injector.ui.confirm(question)</code></td><td>Ask yes or no</td></tr>
+                <tr><td><code>Injector.ui.accent(colour)</code></td><td>Change the orange</td></tr>
+                <tr><td><code>await Injector.store.get(key, fallback)</code>, <code>.set(key, value)</code></td><td>Remember something *</td></tr>
+                <tr><td><code>Injector.notify({ title, message })</code></td><td>Show a notification *</td></tr>
+                <tr><td><code>Injector.download({ url, filename })</code></td><td>Save a file *</td></tr>
+                <tr><td><code>await Injector.request({ url, method, headers, body })</code></td><td>Call an API *</td></tr>
+              </tbody>
+            </table>
+            <p>* Needs “Allow User Scripts”, which you turn on in <button class="link" type="button" data-go="settings">Settings</button>. These scripts can change the page but not read its JavaScript variables. Notifications, files and API addresses are allowed for each script, in its advanced options. Export does not include what a script remembered.</p>
           </section>
           <section>
             <h2>If a script does nothing</h2>
@@ -147,7 +169,7 @@
         <div class="settings">
           <section><h2>Running scripts</h2>
           <label class="setting"><span><strong>Run scripts automatically</strong><small>When off, scripts only run when you press Run in the popup.</small></span><input type="checkbox" class="switch" id="set-autorun" checked /></label>
-          <div class="setting"><span><strong>Allow User Scripts</strong><small id="usText">Needed for scripts that call an API, and for sites that block added scripts.</small></span><button class="btn" id="usBtn" type="button">Turn on</button></div>
+          <div class="setting"><span><strong>Allow User Scripts</strong><small id="usText">Needed for scripts that call an API, keep data, notify you or save files, and for sites that block added scripts.</small></span><button class="btn" id="usBtn" type="button">Turn on</button></div>
           <label class="setting"><span><strong>Detailed logs</strong><small>Write each step to the page’s DevTools console.</small></span><input type="checkbox" class="switch" id="set-debug" /></label>
           </section><section><h2>Your data</h2>
           <div class="setting"><span><strong>Export scripts</strong><small>Save all your scripts to one file.</small></span><button class="btn" id="set-export" type="button"><i data-icon="down"></i>Export</button></div>

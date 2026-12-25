@@ -86,7 +86,9 @@ main { min-width: 0; padding: 36px clamp(20px, 4vw, 56px) 80px; }
 .parts div { flex: 1; min-width: 0; }
 .parts strong, .parts code { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 #pickHelp { margin-bottom: 10px; }
-.check.api { margin-top: 26px; }
+.needs { display: grid; gap: 10px; margin-top: 30px; }
+.needs legend { margin-bottom: 12px; padding: 0; font-size: 19px; font-weight: 500; letter-spacing: -0.02em; }
+.grants { display: flex; flex-wrap: wrap; gap: 10px 26px; margin-top: 14px; }
 .sheet { position: sticky; top: 24px; display: flex; flex-direction: column; max-height: max(420px, calc(100vh - 270px)); padding: 22px; background: var(--ink); color: #fff; }
 .sheet-head { display: flex; justify-content: space-between; align-items: baseline; margin-bottom: 12px; }
 .sheet-head span, .sheet-note { color: #b5b5b0; font-size: 14px; }
@@ -127,6 +129,7 @@ main { min-width: 0; padding: 36px clamp(20px, 4vw, 56px) 80px; }
 .problem { font-weight: 600; }
 .problem + #patternHint { display: none; }
 .check + .problem { margin: -18px 0 0 29px; }
+.grants .problem { flex-basis: 100%; margin: 0; }
 .editor .test { margin-top: 12px; }
 .editor .test summary { width: max-content; font-family: inherit; font-size: 14px; font-weight: 500; text-decoration: underline; text-underline-offset: 3px; }
 .try { display: flex; align-items: center; gap: 10px; margin-top: 8px; }
@@ -171,3 +174,4 @@ main { min-width: 0; padding: 36px clamp(20px, 4vw, 56px) 80px; }
 }
 .side nav button { white-space: nowrap; }
 @media (max-width: 560px) { .templates { grid-template-columns: minmax(0, 1fr); } }
+.guide table + p { margin-top: 14px; }

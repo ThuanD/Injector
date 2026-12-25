@@ -2,7 +2,7 @@
 
 > Make any website behave. A free, open-source Chrome extension that runs scripts on the pages you choose: hide clutter, auto-scroll, or anything you can describe.
 
-![Version](https://img.shields.io/badge/version-2.3.0-ff6b1a?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.4.0-ff6b1a?style=flat-square)
 ![License](https://img.shields.io/badge/license-GPL--3.0-ff6b1a?style=flat-square)
 ![Manifest](https://img.shields.io/badge/manifest-v3-ff6b1a?style=flat-square)
 ![Price](https://img.shields.io/badge/price-free-ff6b1a?style=flat-square)
@@ -22,12 +22,13 @@
 - **Ask AI**: say what you want, point at the part of the page you mean, and copy a complete prompt for ChatGPT, Claude or Gemini. Injector sends nothing itself
 - **Plain CSS works too**: paste CSS in the editor and Injector turns it into a script. Short starters cover a new look, dark colours, a button or a message
 - **Single-page apps**: scripts run again when the address changes without a page load
-- **API requests**: isolated scripts can call the endpoints you approve through `Injector.request()`
+- **Ready-made parts**: scripts can show a window with a form, a button, a message, a tooltip or a question with `Injector.ui`, without writing any CSS
+- **More than a page can do**: with your permission for each script, call an API, keep private data, show notifications and save files
 - **Export and import**: keep all your scripts in one JSON file
 
 ### Allow User Scripts
 
-Two things need Chrome's “Allow User Scripts” switch: scripts that call an API, and scripts on sites whose security policy blocks added code. Turn it on from **Settings** in the script manager. Everything else works without it.
+Two things need Chrome's “Allow User Scripts” switch: scripts that use `Injector.request`, `store`, `notify` or `download`, and scripts on sites whose security policy blocks added code. Turn it on from **Settings** in the script manager. Everything else works without it.
 
 ## Installation
 
@@ -84,6 +85,22 @@ Updating from 2.1.1? What you saved in the Hide and Scroll tabs becomes scripts 
 | `*.tiki.vn/product/*` | Tiki product pages on `www` and other subdomains |
 | `github.com/issues` | Any address that contains this text |
 | `https://docs.google.com/*` | All Google Docs |
+
+### Functions for your scripts
+
+| Function | What it does | Needs |
+|---|---|---|
+| `Injector.ui.panel({ title, fields, buttons })` | A window with a form | – |
+| `Injector.ui.button(label, run, { at, after })` | A button in a corner, or after an element | – |
+| `Injector.ui.toast(text)`, `tooltip(element, text)` | A short message, an explanation on hover | – |
+| `Injector.ui.confirm({ title, text, yes })` | Asks yes or no | – |
+| `Injector.ui.accent(colour)` | Changes the orange | – |
+| `Injector.store.get(key, fallback)`, `set`, `remove` | Data of this script only, up to 1 MB. Websites cannot read it | Allow User Scripts |
+| `Injector.notify({ title, message })` | A notification, at most 10 a minute | Allow User Scripts, a tick for the script |
+| `Injector.download({ url or text, filename })` | Saves a file | Allow User Scripts, a tick for the script |
+| `Injector.request({ url, method, headers, body })` | Calls an API | Allow User Scripts, the address listed for the script |
+
+Scripts that need “Allow User Scripts” run apart from the page: they can change it, but cannot read its JavaScript variables. The full description, with examples, is in the prompt on the **Ask AI** page.
 
 ## Security Warning
 

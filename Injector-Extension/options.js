@@ -288,7 +288,7 @@ class OptionsManager {
     const saved = id ? this.scripts[id] : null;
     const v = { pattern: "", name: "", description: "", code: "", ...template, ...values, ...saved };
     if (id) v.pattern = saved.pattern || id;
-    const isolated = v.executionContext === "isolated";
+    const isolated = InjectorNeeds.isolated(v);
     const title = id ? "Edit script" : template ? "New script from template" : fromAnswer ? "New script from your AI" : "New script";
 
     const starting = !id && !template && !fromAnswer;
@@ -314,13 +314,16 @@ class OptionsManager {
           <div><label class="lab" for="f-desc">Note to yourself (optional)</label><textarea class="field" id="f-desc" rows="2">${esc(v.description)}</textarea></div>
         </section>
         <details ${isolated ? "open" : ""}>
-          <summary>Advanced: calling an API (optional)</summary>
+          <summary>Advanced: what it may do outside the page (optional)</summary>
+          <div class="grants" role="group" aria-label="This script may">
+            ${Object.entries(InjectorNeeds.GRANTS).map(([name, label]) => `<label class="check"><input type="checkbox" id="g-${name}" ${v.grants?.includes(name) ? "checked" : ""}><span>${label}</span></label>`).join("")}
+          </div>
           <div class="two">
             <div><label class="lab" for="f-context">Runs in</label><select class="field" id="f-context">
-              <option value="main">The page (default)</option><option value="isolated" ${isolated ? "selected" : ""}>Isolated world, with Injector.request</option></select></div>
+              <option value="main">The page (default)</option><option value="isolated" ${isolated ? "selected" : ""}>Isolated world, apart from the page</option></select></div>
             <div><label class="lab" for="f-endpoints">Addresses it may contact, one per line</label><textarea class="field code-line" id="f-endpoints" rows="2" spellcheck="false" placeholder="https://api.example.com">${esc((v.networkPermissions || []).join("\n"))}</textarea></div>
           </div>
-          <p class="hint" id="apiHint">Isolated scripts can still change the page. They can also call <code>Injector.request({ url, method, headers, body })</code> for the addresses you list.</p>
+          <p class="hint" id="apiHint">Only the isolated world has <code>Injector.request</code>, <code>store</code>, <code>notify</code> and <code>download</code>. A script that uses them goes there by itself. It can still change the page.</p>
         </details>
         <label class="check"><input type="checkbox" id="secConfirm" required><span>${must} I trust this code. It can read and change everything on the pages above.${template && !template.verified ? " This template has not been tested one by one, so read it first." : ""}</span></label>
       </div>
@@ -338,6 +341,7 @@ class OptionsManager {
       enabled: f("f-enabled").checked,
       executionContext: f("f-context").value,
       endpoints: f("f-endpoints").value,
+      grants: Object.keys(InjectorNeeds.GRANTS).filter((name) => f(`g-${name}`).checked),
     });
 
     const checkPattern = () => {
@@ -355,12 +359,17 @@ class OptionsManager {
 
     const apiText = f("apiHint").innerHTML;
     const hintApi = () => {
-      const missing = f("f-context").value === "isolated" && !this.userScripts;
+      const missing = InjectorNeeds.isolated(read()) && !this.userScripts;
       f("apiHint").classList.toggle("error", missing);
       if (missing) f("apiHint").textContent = "This will not run yet: turn on “Allow User Scripts” in Settings first.";
       else f("apiHint").innerHTML = apiText;
     };
     f("f-context").addEventListener("change", hintApi);
+    f("f-code").addEventListener("input", () => {
+      hintApi();
+      // What the code asks for is ticked in there, so show it.
+      if (InjectorNeeds.isolated({ code: read().code })) f("apiHint").closest("details").open = true;
+    });
     hintApi();
 
     box.querySelectorAll("[data-starter]").forEach((b) =>
@@ -461,10 +470,14 @@ class OptionsManager {
       }
       origins.add(url.origin);
     }
+    if (InjectorNeeds.isolated(script)) script.executionContext = "isolated";
     if (origins.size && script.executionContext !== "isolated") {
       return fail("f-context", "Choose the isolated world to contact an API");
     }
-
+    const uses = InjectorNeeds.of(script.code);
+    for (const [name, label] of Object.entries(InjectorNeeds.GRANTS)) {
+      if (uses.has(name) && !script.grants.includes(name)) return fail(`g-${name}`, `The code uses Injector.${name}. Tick “${label}” if you agree.`);
+    }
     const button = box.querySelector(".save-btn");
     button.disabled = true;
     const res = await InjectorUI.send({
@@ -476,6 +489,7 @@ class OptionsManager {
     if (res.error) return InjectorUI.toast(`Could not save: ${res.error}`, "error");
     box.close();
     this.goTo("scripts", false);
+    if (script.executionContext === "isolated" && !this.userScripts) return InjectorUI.toast("Saved. It needs “Allow User Scripts”: turn it on in Settings.");
     InjectorUI.toast(script.enabled ? "Saved. Reload the website to see it." : "Saved. It is off: switch it on, or press Run in the popup.");
   }
 
@@ -502,7 +516,7 @@ class OptionsManager {
     this.ask = { parts: [], page: null, url: "", title: "" };
     const draw = () => this.drawPrompt();
     ["wish", "askPattern"].forEach((id) => this.$(id).addEventListener("input", draw));
-    this.$("askApi").addEventListener("change", draw);
+    this.$("askNeeds").addEventListener("change", draw);
     this.$("askForm").addEventListener("submit", (e) => e.preventDefault());
 
     InjectorPrompt.IDEAS.forEach((idea) => {
@@ -538,7 +552,8 @@ class OptionsManager {
           name: name || wish.slice(0, 60),
           description: wish,
           pattern: this.$("askPattern").value.trim(),
-          executionContext: this.$("askApi").checked ? "isolated" : "main",
+          executionContext: this.needs().length ? "isolated" : "main",
+          grants: this.needs().filter((name) => name in InjectorNeeds.GRANTS),
         },
         fromAnswer: true,
       });
@@ -557,6 +572,11 @@ class OptionsManager {
     this.drawPrompt();
   }
 
+  /** What the user ticked under "It needs to". */
+  needs() {
+    return [...this.$("askNeeds").querySelectorAll("input:checked")].map((el) => el.value);
+  }
+
   promptText() {
     // Query strings can hold search words or tokens; the path is enough.
     return InjectorPrompt.build({
@@ -565,7 +585,7 @@ class OptionsManager {
       url: this.ask.url.split(/[?#]/)[0],
       title: this.ask.title,
       parts: this.ask.parts,
-      api: this.$("askApi").checked,
+      needs: this.needs(),
     });
   }
 
@@ -583,6 +603,7 @@ class OptionsManager {
     this.$("promptSize").textContent = `${text.split(/\s+/).length} words`;
     const pattern = this.$("askPattern").value;
     this.$("askPatternHint").textContent = pattern ? InjectorMatch.describe(pattern) : "";
+    this.$("needsHint").hidden = !this.needs().length || this.userScripts;
     this.$("privacyNote").hidden = this.ask.parts.length === 0;
     this.$("pickHelp").hidden = this.ask.parts.length > 0;
     this.$("pickParts").querySelector("span").textContent = this.ask.parts.length ? "Point at more" : "Point at it on the page";
@@ -647,20 +668,17 @@ class OptionsManager {
     const { userScripts } = await InjectorUI.send({ action: "getCapabilities" });
     this.userScripts = Boolean(userScripts);
     this.$("usBtn").hidden = this.userScripts;
+    this.$("needsHint").hidden = !this.needs().length || this.userScripts;
     this.$("usText").textContent = this.userScripts
-      ? "On. Scripts can call the APIs you approve, and they also run on sites that block added scripts."
-      : "Needed for scripts that call an API, and for sites that block added scripts.";
+      ? "On. Scripts can use what you allow them, and they also run on sites that block added scripts."
+      : "Needed for scripts that call an API, keep data, notify you or save files, and for sites that block added scripts.";
   }
 
   async enableUserScripts() {
-    // Must be the first call: Chrome only shows the request right after a click.
-    const granted = await chrome.permissions.request({ permissions: ["userScripts"] }).catch(() => false);
-    if (!granted) return InjectorUI.toast("Permission was not given, so nothing changed");
-    await this.checkUserScripts();
-    if (this.userScripts) return InjectorUI.toast("Turned on");
     const go = await InjectorUI.ask({
-      title: "One more switch",
-      text: "Chrome asks you to confirm this yourself. On the next page, turn on “Allow User Scripts”, then come back here.",
+      title: "Turn it on in Chrome",
+      // Chrome shows the switch in its own language.
+      text: `Only you can do this. On the next page, turn on “Allow User Scripts”${/^vi/i.test(chrome.i18n.getUILanguage()) ? " (“Cho phép tập lệnh của người dùng”)" : ""}, then come back here.`,
       yes: "Open that page",
     });
     if (go) chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` });

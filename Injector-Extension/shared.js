@@ -61,3 +61,24 @@ const InjectorMatch = (() => {
 
   return { matches, describe, splitSelectors, isSelector };
 })();
+
+/** What a script asks of Injector, read from its code. */
+const InjectorNeeds = (() => {
+  // These talk to the extension, so they only exist where the page cannot
+  // pretend to be the script. That place needs "Allow User Scripts".
+  const PRIVATE = ["request", "store", "notify", "download"];
+  // These reach outside the browser tab, so the user ticks them for each script.
+  const GRANTS = {
+    notify: "Show notifications",
+    download: "Save files to your computer",
+  };
+
+  function of(code) {
+    const text = String(code || "").replace(/^\s*\/\/.*$/gm, "");
+    return new Set([...text.matchAll(/\bInjector\s*\??\.\s*(ui|request|store|notify|download)\b/g)].map((m) => m[1]));
+  }
+  const isolated = (script) =>
+    script?.executionContext === "isolated" || PRIVATE.some((name) => of(script?.code).has(name));
+
+  return { of, isolated, GRANTS };
+})();

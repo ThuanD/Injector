@@ -1,4 +1,4 @@
-importScripts("shared.js", "templates.js");
+importScripts("shared.js", "templates.js", "page-ui.js");
 
 /** What the "Ads" button of 2.1.1 saved. */
 const OLD_ADS = [
@@ -33,6 +33,7 @@ class BackgroundScriptManager {
     this.MAX_LOGS = 100;
     this.queue = Promise.resolve();
     this.manualRuns = new Set();
+    this.recentNotes = new Map();
     this.ready = this.moveOldTools();
     this.init();
   }
@@ -55,6 +56,7 @@ class BackgroundScriptManager {
     });
 
     this.setupUserScripts();
+    this.setupNotifications();
   }
 
   /**
@@ -73,8 +75,8 @@ class BackgroundScriptManager {
   }
 
   /**
-   * chrome.userScripts exists only after the user grants the optional
-   * permission and turns on "Allow User Scripts" for Injector. It is the only
+   * chrome.userScripts exists only after the user turns on "Allow User
+   * Scripts" for Injector on Chrome's extensions page. It is the only
    * way Manifest V3 lets an extension run user code outside the page's CSP.
    */
   userScriptsReady() {
@@ -90,11 +92,126 @@ class BackgroundScriptManager {
     this.userScriptsConfigured = true;
     chrome.userScripts.configureWorld({ messaging: true });
     chrome.runtime.onUserScriptMessage.addListener((request, sender, sendResponse) => {
-      if (request?.action !== "networkRequest") return false;
-      this.makeNetworkRequest(request.scriptId, request.request, sendResponse);
+      if (request?.action !== "scriptCall") return false;
+      this.answerScript(request, sender).then(sendResponse, (error) => sendResponse({ success: false, error: error.message }));
       return true;
     });
   }
+
+  /**
+   * All isolated scripts share one world and could send each other's ID. The
+   * pass is only known to the script it was made for, so one script cannot read
+   * what another one stored or use its permissions.
+   */
+  async passFor(scriptId) {
+    this.secret ??= (async () => {
+      const { passSecret } = await chrome.storage.local.get("passSecret");
+      if (passSecret) return passSecret;
+      const made = crypto.randomUUID() + crypto.randomUUID();
+      await chrome.storage.local.set({ passSecret: made });
+      return made;
+    })();
+    const bytes = new TextEncoder().encode(`${await this.secret}:${scriptId}`);
+    const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    return [...hash].map((b) => b.toString(16).padStart(2, "0")).join("");
+  }
+
+  /** A script calls Injector.request, store, notify or download. */
+  async answerScript({ scriptId, pass, call, input }, sender) {
+    if (typeof scriptId !== "string" || pass !== (await this.passFor(scriptId))) throw new Error("Unknown script");
+    const { userScripts } = await chrome.storage.local.get("userScripts");
+    const script = userScripts?.[scriptId];
+    if (!script) throw new Error("This script was deleted");
+
+    switch (call) {
+      case "request":
+        return new Promise((done) => this.makeNetworkRequest(scriptId, input, done));
+      case "store":
+        return { success: true, value: await this.useStore(scriptId, input || {}) };
+      case "notify":
+        this.checkGrant(script, "notify");
+        await this.notify(scriptId, script, input || {}, sender.tab?.id);
+        return { success: true };
+      case "download":
+        this.checkGrant(script, "download");
+        return { success: true, value: await this.download(script, input || {}) };
+      default:
+        throw new Error("Unknown call");
+    }
+  }
+
+  checkGrant(script, name) {
+    if (!script.grants?.includes(name)) throw new Error(`Not allowed for this script. Edit it in Injector and tick “${InjectorNeeds.GRANTS[name]}”.`);
+  }
+
+  /** Each script has its own box, which the website cannot see. */
+  async useStore(scriptId, { op, key, value }) {
+    const LIMIT = 1024 * 1024;
+    if (typeof key !== "string" || !key || key.length > 200 || key === "__proto__") {
+      throw new Error("Injector.store needs a name of 1 to 200 characters");
+    }
+    const box = `data:${scriptId}`;
+    if (op === "get") {
+      await this.queue; // a value that is still being written counts
+      const stored = (await chrome.storage.local.get(box))[box] || {};
+      return Object.hasOwn(stored, key) ? stored[key] : undefined;
+    }
+    return this.updateStorage(box, (stored) => {
+      if (op === "remove" || value === undefined) delete stored[key];
+      else if (JSON.stringify({ ...stored, [key]: value }).length > LIMIT) throw new Error("Injector.store is full: a script can keep 1 MB");
+      else stored[key] = value;
+    });
+  }
+
+  /** What deleted scripts kept goes with them. */
+  forget(scriptIds) {
+    return chrome.storage.local.remove(scriptIds.map((id) => `data:${id}`));
+  }
+
+  setupNotifications() {
+    chrome.notifications.onClicked.addListener(async (id) => {
+      chrome.notifications.clear(id);
+      const tabId = Number(id.match(/^script:(\d+):/)?.[1]);
+      const tab = tabId && (await chrome.tabs.update(tabId, { active: true }).catch(() => null));
+      if (tab) chrome.windows.update(tab.windowId, { focused: true });
+    });
+  }
+
+  async notify(scriptId, script, { title, message }, tabId) {
+    if (!String(title || message || "").trim()) throw new Error("Injector.notify needs a title or a message");
+    // A loop in a script must not bury the user.
+    const minute = Date.now() - 60_000;
+    const recent = (this.recentNotes.get(scriptId) || []).filter((at) => at > minute);
+    if (recent.length >= 10) throw new Error("Too many notifications: a script can show 10 a minute");
+    this.recentNotes.set(scriptId, [...recent, Date.now()]);
+    await chrome.notifications.create(`script:${tabId || 0}:${crypto.randomUUID()}`, {
+      type: "basic",
+      iconUrl: chrome.runtime.getURL("icons/icon128.png"),
+      title: String(title || script.name).slice(0, 200),
+      message: String(message || "").slice(0, 1000),
+      contextMessage: `From your script “${String(script.name).slice(0, 80)}”`,
+    });
+  }
+
+  async download(script, { url, filename }) {
+    if (!/^(https?|data):/i.test(String(url))) throw new Error("Injector.download needs a web address, or text");
+    const options = { url: String(url), saveAs: false, conflictAction: "uniquify" };
+    if (filename) {
+      const safe = String(filename).replace(/[\\/:*?"<>|~\u0000-\u001f]+/g, "-").replace(/^[.\s]+|[.\s]+$/g, "").slice(-180);
+      if (safe) options.filename = safe;
+    }
+    const id = await chrome.downloads.download(options);
+    this.addLog(`Download started by ${script.name}`, "download");
+    // A server can still refuse. Wait for that answer, but not for large files.
+    for (const until = Date.now() + 10_000; Date.now() < until; ) {
+      const [item] = await chrome.downloads.search({ id });
+      if (item?.state === "complete") return { state: "complete" };
+      if (!item || item.state === "interrupted") throw new Error(`The file was not saved (${item?.error || "removed"})`);
+      await new Promise((next) => setTimeout(next, 250));
+    }
+    return { state: "downloading" };
+  }
+
   /**
    * Initialize default storage structure if not exists
    * Creates empty userScripts object and default settings
@@ -224,16 +341,21 @@ class BackgroundScriptManager {
             found.forEach((id) => delete scripts[id]);
             return found.length;
           });
+          await this.forget(ids);
           if (count) this.addLog(`Scripts deleted: ${count}`, "delete");
           sendResponse({ success: true, count });
           break;
         }
-        case "deleteAllScripts":
-          await this.updateStorage("userScripts", (scripts) => {
-            Object.keys(scripts).forEach((id) => delete scripts[id]);
+        case "deleteAllScripts": {
+          const all = await this.updateStorage("userScripts", (scripts) => {
+            const ids = Object.keys(scripts);
+            ids.forEach((id) => delete scripts[id]);
+            return ids;
           });
+          await this.forget(all);
           sendResponse({ success: true });
           break;
+        }
         case "openSettings":
           await chrome.tabs.create({ url: chrome.runtime.getURL("options.html?tab=settings") });
           sendResponse({ success: true });
@@ -250,13 +372,6 @@ class BackgroundScriptManager {
           break;
         case "getLogs":
           sendResponse({ logs: this.logs });
-          break;
-        case "networkRequest":
-          await this.makeNetworkRequest(
-            request.scriptId,
-            request.request,
-            sendResponse,
-          );
           break;
         default:
           sendResponse({ error: "Unknown action" });
@@ -323,7 +438,10 @@ class BackgroundScriptManager {
       delete scripts[scriptId];
       return true;
     });
-    if (found) this.addLog(`Script deleted: ${scriptId}`, "delete");
+    if (found) {
+      await this.forget([scriptId]);
+      this.addLog(`Script deleted: ${scriptId}`, "delete");
+    }
     sendResponse(found ? { success: true } : { error: "Script not found" });
   }
 
@@ -366,12 +484,12 @@ class BackgroundScriptManager {
       this.setupUserScripts();
       if (this.userScriptsReady()) {
         outcome = await this.runWithUserScripts(tabId, scriptId, script, manual);
-      } else if (script.executionContext === "isolated") {
+      } else if (InjectorNeeds.isolated(script)) {
         outcome = {
-          error: "API scripts need “Allow User Scripts”. Turn it on in Injector → Settings.",
+          error: "This script needs “Allow User Scripts”. Turn it on in Injector → Settings.",
         };
       } else {
-        outcome = await this.runWithScriptTag(tabId, script, manual);
+        outcome = await this.runWithScriptTag(tabId, scriptId, script, manual);
       }
     } catch (error) {
       outcome = { error: error.message };
@@ -386,17 +504,63 @@ class BackgroundScriptManager {
     return outcome.error ? { error: outcome.error } : { success: true };
   }
 
+  /** Injector.ui is only drawn on the page, so it works everywhere. */
+  uiFor(scriptId, script) {
+    if (!InjectorNeeds.of(script.code).has("ui")) return "";
+    return `const Injector = Object.freeze({ ui: (${InjectorPageUI})(${JSON.stringify(this.partKey(scriptId))}) });`;
+  }
+
+  /** Goes into attribute names, so letters and digits only. */
+  partKey(scriptId) {
+    let hash = 5381;
+    for (const ch of scriptId) hash = ((hash * 33) ^ ch.codePointAt(0)) >>> 0;
+    return hash.toString(36);
+  }
+
+  /**
+   * The functions that talk to the extension. They only exist in the isolated
+   * world, so the page can neither see nor call them.
+   */
+  async privateApi(scriptId, script) {
+    const ui = InjectorNeeds.of(script.code).has("ui") ? `ui: (${InjectorPageUI})(${JSON.stringify(this.partKey(scriptId))}),` : "";
+    const who = JSON.stringify({ action: "scriptCall", scriptId, pass: await this.passFor(scriptId) });
+    return `const Injector = (() => {
+      const send = chrome.runtime.sendMessage.bind(chrome.runtime);
+      const ask = async (call, input) => {
+        const r = await send({ ...${who}, call, input });
+        if (r && r.success) return r;
+        throw new Error((r && r.error) || "Injector did not answer. Reload the page and try again.");
+      };
+      const dataUrl = (blob) => new Promise((done, fail) => {
+        const reader = new FileReader();
+        reader.onload = () => done(reader.result);
+        reader.onerror = () => fail(reader.error);
+        reader.readAsDataURL(blob);
+      });
+      return Object.freeze({
+        ${ui}
+        request: (request) => ask("request", request),
+        store: Object.freeze({
+          get: async (key, fallback) => { const { value } = await ask("store", { op: "get", key }); return value === undefined ? fallback : value; },
+          set: async (key, value) => { await ask("store", { op: "set", key, value }); },
+          remove: async (key) => { await ask("store", { op: "remove", key }); },
+        }),
+        notify: async (note) => { await ask("notify", typeof note === "string" ? { message: note } : note); },
+        download: async (file) => {
+          const { url, text, filename } = typeof file === "string" ? { url: file } : file || {};
+          let from = url;
+          if (text !== undefined) from = await dataUrl(new Blob([String(text)], { type: "text/plain;charset=utf-8" }));
+          else if (/^blob:/.test(url)) from = await dataUrl(await (await fetch(url)).blob());
+          else if (url) from = new URL(url, document.baseURI).href;
+          return (await ask("download", { url: from, filename })).value;
+        },
+      });
+    })();`;
+  }
+
   async runWithUserScripts(tabId, scriptId, script, manual) {
-    const isolated = script.executionContext === "isolated";
-    // The API object only exists in the isolated world, so the page can
-    // neither see the request nor call it.
-    const api = isolated
-      ? `const Injector = Object.freeze({
-           request: (request) => chrome.runtime
-             .sendMessage({ action: "networkRequest", scriptId: ${JSON.stringify(scriptId)}, request })
-             .then((r) => { if (r && r.success) return r; throw new Error((r && r.error) || "Network request failed"); }),
-         });`
-      : "";
+    const isolated = InjectorNeeds.isolated(script);
+    const api = isolated ? await this.privateApi(scriptId, script) : this.uiFor(scriptId, script);
     const code = `(() => {
       try {
         ${api}
@@ -426,15 +590,16 @@ ${script.code}
    * Default path: add the code to the page as a script element. The page's own
    * Content Security Policy applies, so a strict site can still refuse it.
    */
-  async runWithScriptTag(tabId, script, manual) {
+  async runWithScriptTag(tabId, scriptId, script, manual) {
     const [frame] = await chrome.scripting.executeScript({
       target: { tabId },
       world: "MAIN",
-      args: [script.code, String(script.name), Boolean(manual)],
-      func: async (userCode, name, manual) => {
+      args: [script.code, String(script.name), Boolean(manual), this.uiFor(scriptId, script)],
+      func: async (userCode, name, manual, api) => {
         const key = "__injector_" + Math.random().toString(36).slice(2);
         const code = `window[${JSON.stringify(key)}] = "started";
-(function () { try { (function (injectorRun) {
+(function () { try { ${api}
+(function (injectorRun) {
 ${userCode}
 }).call(window, { manual: ${manual} }); window[${JSON.stringify(key)}] = "ok"; } catch (error) {
   window[${JSON.stringify(key)}] = "error:" + ((error && error.message) || error);
@@ -661,7 +826,7 @@ ${userCode}
       const { userScripts } = await chrome.storage.local.get("userScripts");
       const script = userScripts?.[scriptId];
       const mayRun = script && (script.enabled !== false || this.manualRuns.has(scriptId));
-      if (!mayRun || script.executionContext !== "isolated") {
+      if (!mayRun || !InjectorNeeds.isolated(script)) {
         throw new Error("This script is not allowed to make network requests");
       }
 

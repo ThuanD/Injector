@@ -1,6 +1,6 @@
 /**
- * Short starting points for the editor. Each one is complete: scripts carry
- * their own CSS and share nothing, so they keep working when copied elsewhere.
+ * Short starting points for the editor. The ones that show something use
+ * Injector.ui, so there is little to read and they all look the same.
  */
 const InjectorStarters = (() => {
   const css = (id, rules) => `(() => {
@@ -58,68 +58,40 @@ ${rules}
       label: "Add a button",
       name: "My button",
       code: `(() => {
-  const ID = 'my-button';
-  if (document.getElementById(ID)) return;
-
-  const LABEL = 'Copy page title';
-  const onClick = async (button) => {
+  const button = Injector.ui.button('Copy page title', async () => {
     // What the button does
     await navigator.clipboard.writeText(document.title);
-    button.textContent = 'Copied';
-    setTimeout(() => (button.textContent = LABEL), 1500);
-  };
-
-  const CSS = \`
-    button { padding: 12px 16px; border: 0; background: #ff6b1a; color: #0d0d0d; font: 600 14px system-ui, sans-serif; cursor: pointer; }
-    button:hover { background: #0d0d0d; color: #fff; }
-  \`;
-
-  // A shadow root keeps the site's CSS out, and this CSS in.
-  const host = document.createElement('div');
-  host.id = ID;
-  host.style.cssText = 'all:initial;position:fixed;right:16px;bottom:16px;z-index:2147483646';
-  const root = host.attachShadow({ mode: 'open' });
-  const sheet = new CSSStyleSheet();
-  sheet.replaceSync(CSS);
-  root.adoptedStyleSheets = [sheet];
-  const button = document.createElement('button');
-  button.type = 'button';
-  button.textContent = LABEL;
-  button.addEventListener('click', () => onClick(button));
-  root.append(button);
-  document.body.append(host);
+    button.label('Copied');
+    setTimeout(() => button.label('Copy page title'), 1500);
+  });
 })();`,
     },
     {
       label: "Show a message",
       name: "Show a message",
       code: `(() => {
-  const ID = 'my-message';
-
-  const CSS = \`
-    p { margin: 0; padding: 14px 18px; background: #0d0d0d; color: #fff; font: 500 15px/1.4 system-ui, sans-serif; }
-  \`;
-
-  const say = (text, seconds = 4) => {
-    document.getElementById(ID)?.remove();
-    // A shadow root keeps the site's CSS out, and this CSS in.
-    const host = document.createElement('div');
-    host.id = ID;
-    host.style.cssText = 'all:initial;position:fixed;left:16px;bottom:16px;z-index:2147483646';
-    const root = host.attachShadow({ mode: 'open' });
-    const sheet = new CSSStyleSheet();
-    sheet.replaceSync(CSS);
-    root.adoptedStyleSheets = [sheet];
-    const message = document.createElement('p');
-    message.setAttribute('role', 'status');
-    message.textContent = text;
-    root.append(message);
-    document.body.append(host);
-    setTimeout(() => host.remove(), seconds * 1000);
-  };
-
-  // When to say it
-  say('This page has ' + document.links.length + ' links.');
+  Injector.ui.toast('This page has ' + document.links.length + ' links.');
+})();`,
+    },
+    {
+      label: "Ask with a form",
+      name: "Find words",
+      code: `(() => {
+  const panel = Injector.ui.panel({
+    title: 'Find words',
+    fields: {
+      words: { label: 'Words', placeholder: 'For example: free delivery', required: true },
+      exact: { label: 'Match capital letters', value: false },
+    },
+    buttons: {
+      // What the first button does
+      Count: ({ words, exact }) => {
+        const same = (text) => (exact ? text : text.toLowerCase());
+        const count = same(document.body.innerText).split(same(words)).length - 1;
+        panel.say(count + ' found on this page.');
+      },
+    },
+  });
 })();`,
     },
     { label: "CSS and JavaScript", name: "", code: InjectorPrompt.SKELETON },

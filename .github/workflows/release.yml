@@ -21,6 +21,15 @@ jobs:
       with:
         node-version: '18'
         
+    - name: Check versions
+      run: |
+        node tools/check-templates.mjs --check
+        manifest=$(node -p "require('./Injector-Extension/manifest.json').version")
+        if [ "v$manifest" != "$GITHUB_REF_NAME" ]; then
+          echo "::error::The tag is $GITHUB_REF_NAME but manifest.json says $manifest."
+          exit 1
+        fi
+
     - name: Create release directory
       run: mkdir -p release
       
@@ -67,8 +76,9 @@ jobs:
           - Auto-inject JavaScript on matching websites
           - 9 maintained script templates
           - AI-assisted script generation
-          - Tell Me When It Changes: rings when a price or text on a page changes
-          - Approved API requests and webhooks for isolated scripts
+          - Injector.ui: ready-made windows, forms, buttons and messages for your scripts
+          - Private storage, notifications and file downloads, allowed for each script
+          - API requests and webhooks to the addresses you approve
           - Script backup and import via JSON
           
           🔗 **Project:** https://github.com/ThuanD/Injector

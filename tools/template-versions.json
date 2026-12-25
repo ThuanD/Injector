@@ -1,0 +1,38 @@
+{
+  "hideElements": {
+    "version": 1,
+    "code": "07cec594b845538e"
+  },
+  "autoScroll": {
+    "version": 1,
+    "code": "7e84fd0e3312a268"
+  },
+  "blockNewWindows": {
+    "version": 1,
+    "code": "6cdd574aab38ba07"
+  },
+  "tellMeWhenItChanges": {
+    "version": 1,
+    "code": "c12f15be08e9b052"
+  },
+  "downloadAllImages": {
+    "version": 1,
+    "code": "c2e834db9a7b2c06"
+  },
+  "youtubeAmbientLight": {
+    "version": 1,
+    "code": "f703462c78cb87bb"
+  },
+  "douyinVideoSaver": {
+    "version": 1,
+    "code": "0cf3e257184d660e"
+  },
+  "localStorage": {
+    "version": 1,
+    "code": "c4ea89b53b8179db"
+  },
+  "telegramNotificationSample": {
+    "version": 1,
+    "code": "b656985f9d88acb6"
+  }
+}
