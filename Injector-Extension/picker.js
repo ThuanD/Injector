@@ -139,7 +139,7 @@ const InjectorPicker = (() => {
         .box[hidden] { display: none; }
         .kept { position: fixed; border-radius: 0; box-shadow: 0 0 0 3px #0d0d0d; }
         .tip { position: fixed; max-width: min(420px, 90vw); padding: 5px 9px; border-radius: 0; background: #ff6b1a; color: #0d0d0d; font: 600 12px/1.3 ui-monospace, Consolas, monospace; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-        .help { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; align-items: center; gap: 14px; max-width: calc(100vw - 24px); padding: 10px 10px 10px 18px; border-radius: 0; background: #0d0d0d; color: #fff; font: 500 15px/1.35 system-ui, sans-serif; pointer-events: auto; }
+        .help { position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%); display: flex; align-items: center; gap: 14px; width: max-content; max-width: calc(100vw - 24px); padding: 10px 10px 10px 18px; border-radius: 0; background: #0d0d0d; color: #fff; font: 500 15px/1.35 system-ui, sans-serif; pointer-events: auto; }
         button { font: 600 14px system-ui, sans-serif; min-height: 38px; padding: 0 14px; border: 0; border-radius: 0; background: #3a3a38; color: #fff; cursor: pointer; white-space: nowrap; }
         button.main { background: #ff6b1a; color: #0d0d0d; }
         button:focus-visible { outline: 2px solid #fff; outline-offset: 2px; }`;
@@ -166,6 +166,7 @@ const InjectorPicker = (() => {
       document.adoptedStyleSheets = [...document.adoptedStyleSheets, through];
 
       let current = null;
+      let tap = null;
       const mine = (event) => event.composedPath().includes(host);
       const target = (x, y) => {
         through.disabled = true;
@@ -196,12 +197,32 @@ const InjectorPicker = (() => {
       };
 
       const on = {
-        pointermove: (e) => show(mine(e) ? null : target(e.clientX, e.clientY)),
+        // A finger has no hover: it is scrolling, or about to tap.
+        pointermove: (e) => show(mine(e) || e.pointerType === "touch" ? null : target(e.clientX, e.clientY)),
         click: (e) => {
           if (mine(e)) return;
           e.preventDefault();
           e.stopImmediatePropagation();
           const el = target(e.clientX, e.clientY);
+          if (el) pick(el);
+        },
+        // Safari sends no click for a tap on plain text, so taps are read here.
+        touchstart: (e) => {
+          if (mine(e)) return;
+          const [t] = e.touches;
+          tap = e.touches.length === 1 ? { x: t.clientX, y: t.clientY } : null;
+          e.stopImmediatePropagation();
+        },
+        touchend: (e) => {
+          if (mine(e)) return;
+          e.stopImmediatePropagation();
+          const [t] = e.changedTouches;
+          const still = tap && Math.hypot(t.clientX - tap.x, t.clientY - tap.y) < 10;
+          tap = null;
+          // A touch that stopped a moving page cannot be cancelled, and is no tap.
+          if (!still || !e.cancelable) return;
+          e.preventDefault();
+          const el = target(t.clientX, t.clientY);
           if (el) pick(el);
         },
         keydown: (e) => {
@@ -214,6 +235,7 @@ const InjectorPicker = (() => {
           e.stopImmediatePropagation();
         },
         scroll: () => {
+          tap = null;
           show(null);
           root.querySelectorAll(".kept").forEach((k) => k.remove());
         },
@@ -223,7 +245,7 @@ const InjectorPicker = (() => {
         e.preventDefault();
         e.stopImmediatePropagation();
       };
-      const quiet = ["pointerdown", "mousedown", "pointerup", "mouseup", "touchend"];
+      const quiet = ["pointerdown", "mousedown", "pointerup", "mouseup"];
       const wide = { capture: true, passive: false };
       Object.entries(on).forEach(([name, fn]) => window.addEventListener(name, fn, wide));
       quiet.forEach((name) => window.addEventListener(name, swallow, wide));
