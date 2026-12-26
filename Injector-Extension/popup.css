@@ -11,6 +11,8 @@ main { padding-top: 14px; }
 .wide { width: 100%; }
 .pair { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-top: 8px; }
 
+.move { display: block; margin: 14px auto 0; padding: 0; border: 0; background: none; font-weight: 600; font-size: 14px; text-decoration: underline; text-underline-offset: 3px; }
+
 .search { margin-bottom: 8px; }
 .scripts { list-style: none; max-height: 330px; overflow-y: auto; margin: -6px -16px 14px; padding: 0 16px; scrollbar-width: thin; }
 .script { display: grid; grid-template-columns: minmax(0, 1fr) auto auto auto; align-items: center; gap: 4px; padding: 10px 0; border-bottom: 1px solid var(--line); }

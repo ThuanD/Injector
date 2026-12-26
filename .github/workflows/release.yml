@@ -81,6 +81,7 @@ jobs:
           - Injector.ui: ready-made windows, forms, buttons and messages for your scripts
           - Private storage, notifications and file downloads, allowed for each script
           - API requests and webhooks to the addresses you approve
+          - Move a login: open an account in another browser from a file, with an optional password
           - Script backup and import via JSON
           
           🔗 **Project:** https://github.com/ThuanD/Injector

@@ -2,7 +2,7 @@
 
 > Make any website behave. A free, open-source Chrome extension that runs scripts on the pages you choose: hide clutter, auto-scroll, or anything you can describe.
 
-![Version](https://img.shields.io/badge/version-2.4.1-ff6b1a?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.5.0-ff6b1a?style=flat-square)
 ![License](https://img.shields.io/badge/license-GPL--3.0-ff6b1a?style=flat-square)
 ![Manifest](https://img.shields.io/badge/manifest-v3-ff6b1a?style=flat-square)
 ![Price](https://img.shields.io/badge/price-free-ff6b1a?style=flat-square)
@@ -25,6 +25,7 @@
 - **Ready-made parts**: scripts can show a window with a form, a button, a message, a tooltip or a question with `Injector.ui`, without writing any CSS
 - **Mistakes found early**: the editor points at syntax errors while you type, without running the code
 - **More than a page can do**: with your permission for each script, call an API, keep private data, show notifications and save files
+- **Move a login**: open an account in another browser without typing its password there. The session travels in a file, with or without a password of its own
 - **Export and import**: keep all your scripts in one JSON file
 
 ### Allow User Scripts
@@ -77,6 +78,16 @@ Updating from 2.1.1? What you saved in the Hide and Scroll tabs becomes scripts 
 3. Copy the prompt into ChatGPT, Claude or Gemini. It can include text from the page, so read it first
 4. Paste the reply back and select **Make it a script**. Read the code before you save it
 5. If it does not work, select **Fix with AI** next to the error. The new prompt has the code, the error and the page; keys and passwords it recognises are left out
+
+### Move a login
+
+1. On the website where you are signed in, open the popup and select **Move this login to another browser**
+2. Keep the password for the file or switch it off, choose how long the file works, and save it
+3. In the other browser, open Injector's **Settings**, select **Load a login** and choose the file
+
+The file holds the cookies, including `HttpOnly` ones, and the local and session storage of that website. With a password it is encrypted (AES-GCM, PBKDF2 with 600,000 rounds). Injector asks for Chrome's `cookies` permission when you save or load, and gives it back afterwards.
+
+Whoever opens the file is signed in as you. The time limit is for the file: a login that was loaded lasts until the website ends it, so use “Sign out of all devices” there to stop it. It does not work on websites that tie a login to one computer or network, or keep it in IndexedDB. Many services do not allow account sharing.
 
 ### URL Pattern
 
