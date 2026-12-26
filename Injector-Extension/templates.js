@@ -2624,6 +2624,22 @@ const SCRIPT_TEMPLATES = {
 })();`,
   },
 
+  moveLogin: {
+    name: "Move a Login",
+    description:
+      "Opens an account in another browser without typing its password there. Saves the login of this website to a file, with or without a password.",
+    category: "Site data",
+    version: 1,
+    verified: true,
+    code: `// Leave "Run automatically" off. On the website where you are signed in, open
+// the Injector popup and press Run. A page of Injector opens, where you save
+// the login to a file. In the other browser: Injector, Settings, Load a login.
+//
+// Scripts cannot read login cookies, so Injector does this part itself, and
+// only when you press Run. No code runs on the website.
+Injector.moveLogin();`,
+  },
+
   telegramNotificationSample: {
     name: "Telegram Notification Sample",
     description:

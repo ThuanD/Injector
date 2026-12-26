@@ -80,5 +80,12 @@ const InjectorNeeds = (() => {
   const isolated = (script) =>
     script?.executionContext === "isolated" || PRIVATE.some((name) => of(script?.code).has(name));
 
-  return { of, isolated, GRANTS };
+  /**
+   * A script that is only "Injector.moveLogin();" opens a page of Injector. No
+   * code runs on the website, and no script ever gets to see a cookie.
+   */
+  const opensLogin = (script) =>
+    /^Injector\.moveLogin\(\);?$/.test(String(script?.code || "").replace(/^\s*\/\/.*$/gm, "").trim());
+
+  return { of, isolated, opensLogin, GRANTS };
 })();

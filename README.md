@@ -2,7 +2,7 @@
 
 > Make any website behave. A free, open-source Chrome extension that runs scripts on the pages you choose: hide clutter, auto-scroll, or anything you can describe.
 
-![Version](https://img.shields.io/badge/version-2.5.0-ff6b1a?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.5.1-ff6b1a?style=flat-square)
 ![License](https://img.shields.io/badge/license-GPL--3.0-ff6b1a?style=flat-square)
 ![Manifest](https://img.shields.io/badge/manifest-v3-ff6b1a?style=flat-square)
 ![Price](https://img.shields.io/badge/price-free-ff6b1a?style=flat-square)
@@ -18,14 +18,14 @@
 ## Features
 
 - **Your scripts**: run JavaScript automatically on the addresses you choose
-- **9 templates**: hide ads, cookie banners or anything you point at, auto-scroll, block new windows, ring when a price or text changes, download images, ambient light for YouTube, save Douyin videos, back up and restore local storage, send a Telegram message
+- **10 templates**: hide ads, cookie banners or anything you point at, auto-scroll, block new windows, ring when a price or text changes, download images, ambient light for YouTube, save Douyin videos, back up and restore local storage, move a login to another browser, send a Telegram message
 - **Ask AI**: say what you want, point at the part of the page you mean, and copy a complete prompt for ChatGPT, Claude or Gemini. Injector sends nothing itself
 - **Plain CSS works too**: paste CSS in the editor and Injector turns it into a script. Short starters cover a new look, dark colours, a button or a message
 - **Single-page apps**: scripts run again when the address changes without a page load
 - **Ready-made parts**: scripts can show a window with a form, a button, a message, a tooltip or a question with `Injector.ui`, without writing any CSS
 - **Mistakes found early**: the editor points at syntax errors while you type, without running the code
 - **More than a page can do**: with your permission for each script, call an API, keep private data, show notifications and save files
-- **Move a login**: open an account in another browser without typing its password there. The session travels in a file, with or without a password of its own
+- **Move a login**: with the template of that name, open an account in another browser without typing its password there. The session travels in a file, with or without a password of its own
 - **Export and import**: keep all your scripts in one JSON file
 
 ### Allow User Scripts
@@ -81,7 +81,7 @@ Updating from 2.1.1? What you saved in the Hide and Scroll tabs becomes scripts 
 
 ### Move a login
 
-1. On the website where you are signed in, open the popup and select **Move this login to another browser**
+1. Add the template **Move a Login**. Then open the website where you are signed in, open the popup and press **Run**
 2. Keep the password for the file or switch it off, choose how long the file works, and save it
 3. In the other browser, open Injector's **Settings**, select **Load a login** and choose the file
 

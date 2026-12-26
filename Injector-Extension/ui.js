@@ -38,6 +38,7 @@ const InjectorUI = (() => {
     douyinVideoSaver: `<rect x="38" y="4" width="44" height="72" fill="var(--ink)"/><path d="M54 29l15 9-15 9z" fill="var(--paper)"/><circle cx="82" cy="62" r="12" ${orange}/><path d="M82 56v10m-4-3.500l4 4 4-4" ${ink}/>`,
     empty: `${page}<path d="M22 32h15l9 9v22H22z" fill="var(--card)" stroke="var(--ink)" stroke-width="2"/><path d="M52 46h12m-4-4l4 4-4 4" ${ink}/><rect x="70" y="31" width="28" height="7" ${orange}/><rect x="70" y="42" width="28" height="7" ${orange}/><rect x="70" y="53" width="28" height="7" ${orange}/>`,
     localStorage: `${page}<path d="M48 27h17l9 9v30H48z" ${orange}/><path d="M34 60V34m-6 6l6-6 6 6M88 34v26m-6-6l6 6 6-6" ${ink}/>`,
+    moveLogin: `<rect x="6" y="14" width="46" height="52" fill="var(--card)" stroke="var(--ink)" stroke-width="2"/><path d="M6 25h46" stroke="var(--ink)" stroke-width="2"/><rect x="68" y="14" width="46" height="52" fill="var(--card)" stroke="var(--ink)" stroke-width="2"/><path d="M68 25h46" stroke="var(--ink)" stroke-width="2"/><rect x="36" y="32" width="48" height="26" ${orange}/><circle cx="48" cy="45" r="5" ${ink}/><path d="M53 45h20m-5 0v6m5-6v6" ${ink}/>`,
     telegramNotificationSample: `${page}<rect x="22" y="31" width="34" height="6" ${grey}/><rect x="22" y="42" width="22" height="6" ${grey}/><path d="M58 40h46a6 6 0 016 6v16a6 6 0 01-6 6H72l-10 8v-8h-4a6 6 0 01-6-6V46a6 6 0 016-6z" ${orange}/><path d="M63 50h36M63 58h22" ${ink}/>`,
   };
   const picture = (key) => `<svg viewBox="0 0 120 80" aria-hidden="true">${PICTURES[key] || page}</svg>`;

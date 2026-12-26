@@ -476,6 +476,14 @@ class BackgroundScriptManager {
     const script = userScripts?.[scriptId];
     if (!script) return { error: "Script not found" };
 
+    if (InjectorNeeds.opensLogin(script)) {
+      // Only when the user asks: a page must not open by itself on every visit.
+      if (!manual) return { success: true };
+      await chrome.tabs.create({ url: `${chrome.runtime.getURL("login.html")}?tab=${tabId}` });
+      await this.recordLastRun(scriptId, "success");
+      return { success: true };
+    }
+
     // Pressing Run allows API calls from a script that is switched off.
     if (manual) this.manualRuns.add(scriptId);
 

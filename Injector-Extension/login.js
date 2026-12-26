@@ -46,7 +46,7 @@
     $("pass").value = L.newPassword();
     drawLock();
     const tab = tabId && (await chrome.tabs.get(tabId).catch(() => null));
-    if (!tab || !/^https?:/.test(tab.url || "")) return noPage("Open the website you are signed in to, click the Injector icon there and choose “Move this login to another browser”.");
+    if (!tab || !/^https?:/.test(tab.url || "")) return noPage("Add the template “Move a Login”. Then open the website you are signed in to, click the Injector icon and press Run.");
     page = new URL(tab.url);
     site($("saveSite"), "The login in your tab with ", page.host);
   }

@@ -55,7 +55,6 @@ class PopupManager {
     this.$("templatesBtn").addEventListener("click", () =>
       this.openManager("?tab=templates&site=" + encodeURIComponent(this.host || "")),
     );
-    this.$("moveBtn").addEventListener("click", () => chrome.tabs.create({ url: chrome.runtime.getURL("login.html") + "?tab=" + this.tab.id }));
     this.$("askBtn").addEventListener("click", () => this.askAI());
     this.$("searchInput").addEventListener("input", (e) => {
       this.query = e.target.value.trim().toLowerCase();
