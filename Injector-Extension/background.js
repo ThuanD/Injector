@@ -96,6 +96,15 @@ class BackgroundScriptManager {
       this.answerScript(request, sender).then(sendResponse, (error) => sendResponse({ success: false, error: error.message }));
       return true;
     });
+    chrome.runtime.onUserScriptConnect.addListener((port) => {
+      port.onMessage.addListener((request) => {
+        this.listenFor(request, port).catch((error) => {
+          try {
+            port.postMessage({ error: error.message });
+          } catch {} // the page is gone
+        });
+      });
+    });
   }
 
   /**
@@ -116,12 +125,18 @@ class BackgroundScriptManager {
     return [...hash].map((b) => b.toString(16).padStart(2, "0")).join("");
   }
 
-  /** A script calls Injector.request, store, notify or download. */
-  async answerScript({ scriptId, pass, call, input }, sender) {
+  /** The script behind a message, if its pass is right. */
+  async scriptOf({ scriptId, pass }) {
     if (typeof scriptId !== "string" || pass !== (await this.passFor(scriptId))) throw new Error("Unknown script");
     const { userScripts } = await chrome.storage.local.get("userScripts");
     const script = userScripts?.[scriptId];
     if (!script) throw new Error("This script was deleted");
+    return script;
+  }
+
+  /** A script calls Injector.request, store, notify, download or chrome. */
+  async answerScript({ scriptId, pass, call, input }, sender) {
+    const script = await this.scriptOf({ scriptId, pass });
 
     switch (call) {
       case "request":
@@ -135,6 +150,9 @@ class BackgroundScriptManager {
       case "download":
         this.checkGrant(script, "download");
         return { success: true, value: await this.download(script, input || {}) };
+      case "chrome":
+        this.checkGrant(script, "chrome");
+        return { success: true, value: await this.callChrome(input || {}) };
       default:
         throw new Error("Unknown call");
     }
@@ -142,6 +160,47 @@ class BackgroundScriptManager {
 
   checkGrant(script, name) {
     if (!script.grants?.includes(name)) throw new Error(`Not allowed for this script. Edit it in Injector and tick “${InjectorNeeds.GRANTS[name]}”.`);
+  }
+
+  /** Finds chrome.a.b.c. Says which permission is missing if it is not there. */
+  async chromePart(path) {
+    if (!Array.isArray(path) || !path.length) throw new Error("Injector.chrome needs the name of a function");
+    const wanted = InjectorNeeds.permissionOf(path, chrome.runtime.getManifest().optional_permissions);
+    if (wanted && !(await chrome.permissions.contains({ permissions: [wanted] }))) {
+      throw new Error(`Chrome’s “${wanted}” permission is missing. Edit this script in Injector and save it again, or select “Allow all” in Settings.`);
+    }
+    let owner = null;
+    let part = chrome;
+    for (const name of path) {
+      owner = part;
+      part = part?.[name];
+    }
+    if (part === undefined) throw new Error(`Chrome has no chrome.${path.join(".")} here`);
+    return { owner, part };
+  }
+
+  /**
+   * Injector.chrome.a.b(...) in a script. There is no list of what is allowed:
+   * the user ticked "every Chrome API". A value, such as runtime.id, is read by
+   * calling it without arguments.
+   */
+  async callChrome({ path, args = [] }) {
+    const { owner, part } = await this.chromePart(path);
+    if (typeof part !== "function") return part;
+    return Reflect.apply(part, owner, args);
+  }
+
+  /** Injector.chrome.a.onB.addListener(...): one port for each listener. */
+  async listenFor({ scriptId, pass, path, args = [] }, port) {
+    let gone = false;
+    port.onDisconnect.addListener(() => { gone = true; });
+    this.checkGrant(await this.scriptOf({ scriptId, pass }), "chrome");
+    const { part } = await this.chromePart(path);
+    if (typeof part?.addListener !== "function") throw new Error(`chrome.${path.join(".")} is not an event`);
+    if (gone) return;
+    const tell = (...values) => port.postMessage({ values });
+    part.addListener(tell, ...args);
+    port.onDisconnect.addListener(() => part.removeListener(tell));
   }
 
   /** Each script has its own box, which the website cannot see. */
@@ -476,14 +535,6 @@ class BackgroundScriptManager {
     const script = userScripts?.[scriptId];
     if (!script) return { error: "Script not found" };
 
-    if (InjectorNeeds.opensLogin(script)) {
-      // Only when the user asks: a page must not open by itself on every visit.
-      if (!manual) return { success: true };
-      await chrome.tabs.create({ url: `${chrome.runtime.getURL("login.html")}?tab=${tabId}` });
-      await this.recordLastRun(scriptId, "success");
-      return { success: true };
-    }
-
     // Pressing Run allows API calls from a script that is switched off.
     if (manual) this.manualRuns.add(scriptId);
 
@@ -545,8 +596,57 @@ class BackgroundScriptManager {
         reader.onerror = () => fail(reader.error);
         reader.readAsDataURL(blob);
       });
+      const plain = (args) => args.map((value) => {
+        if (typeof value === "function") throw new Error("Injector.chrome cannot pass a function on. It returns a promise, so use await.");
+        return value;
+      });
+      const listeners = new Map();
+      const eventAt = (path) => {
+        const name = path.join(".");
+        if (!listeners.has(name)) listeners.set(name, new Map());
+        const active = listeners.get(name);
+        return Object.freeze({
+          addListener: (run, ...args) => {
+            if (typeof run !== "function") throw new Error("addListener needs a function");
+            if (active.has(run)) return;
+            plain(args);
+            const link = { port: null };
+            active.set(run, link);
+            const connect = () => {
+              if (active.get(run) !== link) return;
+              try {
+                link.port = chrome.runtime.connect();
+              } catch {
+                return active.delete(run); // Injector was updated or removed
+              }
+              link.port.onMessage.addListener(({ error, values }) => {
+                if (!error) return run(...values);
+                active.delete(run);
+                link.port.disconnect();
+                console.error("[Injector] chrome." + name + ":", error);
+              });
+              // The extension sleeps when it has nothing to do. Connecting wakes it.
+              link.port.onDisconnect.addListener(() => setTimeout(connect, 200));
+              link.port.postMessage({ ...${who}, path, args });
+            };
+            connect();
+          },
+          removeListener: (run) => {
+            const link = active.get(run);
+            active.delete(run);
+            link?.port?.disconnect();
+          },
+          hasListener: (run) => active.has(run),
+        });
+      };
+      const chromeAt = (path) => new Proxy(function () {}, {
+        // Without this, "await Injector.chrome.tabs" would wait forever.
+        get: (target, name) => (typeof name === "symbol" || name === "then" ? undefined : /^on[A-Z]/.test(name) ? eventAt([...path, name]) : chromeAt([...path, name])),
+        apply: async (target, self, args) => (await ask("chrome", { path, args: plain(args) })).value,
+      });
       return Object.freeze({
         ${ui}
+        chrome: chromeAt([]),
         request: (request) => ask("request", request),
         store: Object.freeze({
           get: async (key, fallback) => { const { value } = await ask("store", { op: "get", key }); return value === undefined ? fallback : value; },
@@ -574,7 +674,7 @@ class BackgroundScriptManager {
         ${api}
         (function (injectorRun) {
 ${script.code}
-        }).call(window, { manual: ${Boolean(manual)} });
+        }).call(window, { manual: ${Boolean(manual)}, tabId: ${tabId} });
         return { ok: true };
       } catch (error) {
         console.error("[Injector] " + ${JSON.stringify(String(script.name))} + ":", error);
@@ -602,14 +702,14 @@ ${script.code}
     const [frame] = await chrome.scripting.executeScript({
       target: { tabId },
       world: "MAIN",
-      args: [script.code, String(script.name), Boolean(manual), this.uiFor(scriptId, script)],
-      func: async (userCode, name, manual, api) => {
+      args: [script.code, String(script.name), Boolean(manual), this.uiFor(scriptId, script), tabId],
+      func: async (userCode, name, manual, api, tabId) => {
         const key = "__injector_" + Math.random().toString(36).slice(2);
         const code = `window[${JSON.stringify(key)}] = "started";
 (function () { try { ${api}
 (function (injectorRun) {
 ${userCode}
-}).call(window, { manual: ${manual} }); window[${JSON.stringify(key)}] = "ok"; } catch (error) {
+}).call(window, { manual: ${manual}, tabId: ${tabId} }); window[${JSON.stringify(key)}] = "ok"; } catch (error) {
   window[${JSON.stringify(key)}] = "error:" + ((error && error.message) || error);
   console.error("[Injector] " + ${JSON.stringify(name)} + ":", error);
 } })();`;

@@ -147,7 +147,7 @@
           </section>
           <section class="care">
             <h2>Stay safe</h2>
-            <p>A script can read and change everything on the pages it runs on, including what you type. It cannot read cookies marked <code>HttpOnly</code>.</p>
+            <p>A script can read and change everything on the pages it runs on, including what you type. With “every Chrome API” ticked it can also use your logins on all websites.</p>
             <ul>
               <li>Do not paste code that strangers send you.</li>
               <li>Keep scripts away from banking, payment and sign-in pages.</li>
@@ -162,12 +162,12 @@
         <div class="settings">
           <section><h2>Running scripts</h2>
           <label class="setting"><span><strong>Run scripts automatically</strong><small>When off, scripts only run when you press Run in the popup.</small></span><input type="checkbox" class="switch" id="set-autorun" checked /></label>
-          <div class="setting"><span><strong>Allow User Scripts</strong><small id="usText">Needed for scripts that call an API, keep data, notify you or save files, and for sites that block added scripts.</small></span><button class="btn" id="usBtn" type="button">Turn on</button></div>
+          <div class="setting"><span><strong>Allow User Scripts</strong><small id="usText">Needed for scripts that call an API, keep data, notify you, save files or use Chrome’s own functions, and for sites that block added scripts.</small></span><button class="btn" id="usBtn" type="button">Turn on</button></div>
+          <div class="setting"><span><strong>All Chrome permissions</strong><small id="allText">Injector asks for each one when a script needs it. Allow all at once for scripts that choose while they run. Each script still needs your tick.</small></span><button class="btn" id="allBtn" type="button">Allow all</button></div>
           <label class="setting"><span><strong>Detailed logs</strong><small>Write each step to the page’s DevTools console.</small></span><input type="checkbox" class="switch" id="set-debug" /></label>
           </section><section><h2>Your data</h2>
           <div class="setting"><span><strong>Export scripts</strong><small>Save all your scripts to one file.</small></span><button class="btn" id="set-export" type="button"><i data-icon="down"></i>Export</button></div>
           <div class="setting"><span><strong>Import scripts</strong><small>Add scripts from an exported file.</small></span><button class="btn" id="set-import" type="button"><i data-icon="up"></i>Import</button></div>
-          <div class="setting"><span><strong>Load a login</strong><small>Open an account from a file made with the template “Move a Login”.</small></span><a class="btn" id="set-login" href="login.html"><i data-icon="up"></i>Load</a></div>
           <div class="setting"><span><strong>Delete all scripts</strong><small>This cannot be undone. Export first.</small></span><button class="btn danger" id="set-deleteAll" type="button">Delete all</button></div>
           </section><section><h2>About</h2>
           <div class="about">

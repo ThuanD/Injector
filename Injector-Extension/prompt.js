@@ -86,7 +86,16 @@ await Injector.notify({ title: 'Back in stock', message: 'Blue shoes, size 42' }
 
 // Saves to the Downloads folder. Works for files that fetch cannot read.
 await Injector.download({ url: image.src, filename: 'photo.jpg' });
-await Injector.download({ text: 'a,b\\n1,2', filename: 'table.csv' });`;
+await Injector.download({ text: 'a,b\\n1,2', filename: 'table.csv' });
+
+// Every API that a Chrome extension has, by its usual name: cookies (HttpOnly ones too), tabs, windows, history, bookmarks …
+// Each call returns a promise. Write the name in full, like here, because Injector reads it to ask Chrome for the permission.
+const cookies = await Injector.chrome.cookies.getAll({ domain: 'example.com' });
+const id = await Injector.chrome.runtime.id(); // a plain value is read like a function
+Injector.chrome.tabs.onUpdated.addListener((tabId, change) => {}); // works while this page is open
+// Arguments must be JSON: no functions, elements or Blobs. An event cannot send an answer back to Chrome.
+// To run code in another tab: Injector.chrome.userScripts.execute({ target: { tabId }, js: [{ code: '…' }] })
+// injectorRun.tabId is the tab this script runs in.`;
 
   /**
    * @param {{wish: string, url?: string, pattern?: string, title?: string,
@@ -140,10 +149,10 @@ await Injector.download({ text: 'a,b\\n1,2', filename: 'table.csv' });`;
       "Put anything I may want to change in constants at the top, each with a short comment.",
       "Some sites block innerHTML. Create elements with document.createElement and textContent.",
       "For anything visible, such as a button, a window or a message, use the Injector.ui functions below instead of building your own. If they cannot do it, use a shadow root with its own sheet in root.adoptedStyleSheets.",
-      "To remember something between visits, use localStorage with a key that starts with the script’s ID. Use Injector.store instead if the website should not see it, or if the script uses request, notify or download anyway.",
+      "To remember something between visits, use localStorage with a key that starts with the script’s ID. Use Injector.store instead if the website should not see it, or if the script uses request, notify, download or chrome anyway.",
       "injectorRun.manual is true when I pressed Run in the extension, and false when the script started by itself. Use it if pressing Run should do something, such as open a panel again. Check it before the line that stops a second run.",
-      "A script cannot: work inside an embedded frame from another website, run before the page’s own code, run while no tab is open, or read HttpOnly cookies. Sound only plays after I have clicked on the page. If the request needs one of these, say so and offer the closest thing that works.",
-      "Do not use GM_ functions or chrome.* APIs; they do not exist here.",
+      "A script cannot: work inside an embedded frame from another website, run before the page’s own code, or run while no tab is open. Sound only plays after I have clicked on the page. If the request needs one of these, say so and offer the closest thing that works.",
+      "Do not use GM_ functions, and do not write chrome.* directly; they do not exist here. Injector.chrome below is the way to Chrome’s APIs.",
     ];
     rules.push(
       "Do not call other websites with fetch or XMLHttpRequest; most sites block it. Use Injector.request, and write the address of the API in full in the code: I approve each address once.",

@@ -2,7 +2,7 @@
 
 > Make any website behave. A free, open-source Chrome extension that runs scripts on the pages you choose: hide clutter, auto-scroll, or anything you can describe.
 
-![Version](https://img.shields.io/badge/version-2.5.1-ff6b1a?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.6.0-ff6b1a?style=flat-square)
 ![License](https://img.shields.io/badge/license-GPL--3.0-ff6b1a?style=flat-square)
 ![Manifest](https://img.shields.io/badge/manifest-v3-ff6b1a?style=flat-square)
 ![Price](https://img.shields.io/badge/price-free-ff6b1a?style=flat-square)
@@ -25,12 +25,13 @@
 - **Ready-made parts**: scripts can show a window with a form, a button, a message, a tooltip or a question with `Injector.ui`, without writing any CSS
 - **Mistakes found early**: the editor points at syntax errors while you type, without running the code
 - **More than a page can do**: with your permission for each script, call an API, keep private data, show notifications and save files
+- **Every Chrome API**: tick it for a script, and `Injector.chrome` gives it cookies, tabs, history, bookmarks and everything else an extension can use
 - **Move a login**: with the template of that name, open an account in another browser without typing its password there. The session travels in a file, with or without a password of its own
 - **Export and import**: keep all your scripts in one JSON file
 
 ### Allow User Scripts
 
-Two things need Chrome's “Allow User Scripts” switch: scripts that use `Injector.request`, `store`, `notify` or `download`, and scripts on sites whose security policy blocks added code. Turn it on from **Settings** in the script manager. Everything else works without it.
+Two things need Chrome's “Allow User Scripts” switch: scripts that use `Injector.request`, `store`, `notify`, `download` or `chrome`, and scripts on sites whose security policy blocks added code. Turn it on from **Settings** in the script manager. Everything else works without it.
 
 ## Installation
 
@@ -81,11 +82,29 @@ Updating from 2.1.1? What you saved in the Hide and Scroll tabs becomes scripts 
 
 ### Move a login
 
-1. Add the template **Move a Login**. Then open the website where you are signed in, open the popup and press **Run**
-2. Keep the password for the file or switch it off, choose how long the file works, and save it
-3. In the other browser, open Injector's **Settings**, select **Load a login** and choose the file
+1. Turn on **Allow User Scripts**, then add the template **Move a Login** and tick “Use every Chrome API”. Do this in both browsers
+2. Open the website where you are signed in, press **Run** in the popup and select **Save this login**. Keep the password for the file or empty it, and choose how long the file works
+3. In the other browser, open the same website, press **Run**, select **Load a login** and choose the file
 
-The file holds the cookies, including `HttpOnly` ones, and the local and session storage of that website. With a password it is encrypted (AES-GCM, PBKDF2 with 600,000 rounds). Injector asks for Chrome's `cookies` permission when you save or load, and gives it back afterwards.
+It is an ordinary script, so you can read it and change it. If you sign in through another address, add that address to `ALSO` at the top. Files saved with 2.5 still work.
+
+The file holds the cookies, including `HttpOnly` ones, and the local and session storage of that website. With a password it is encrypted (AES-GCM, PBKDF2 with 600,000 rounds). Websites without https cannot have a file with a password. If loading fails halfway, your own login is put back.
+
+### Every Chrome API
+
+```js
+const cookies = await Injector.chrome.cookies.getAll({ domain: "example.com" });
+Injector.chrome.tabs.onUpdated.addListener((tabId, change) => console.log(tabId, change));
+```
+
+The names are those of the [Chrome extension APIs](https://developer.chrome.com/docs/extensions/reference/api). Tick “Use every Chrome API” for the script first. When you save, Chrome asks for the permissions the code names. For code that chooses while it runs, select **Allow all** in Settings.
+
+- Every call returns a promise, and arguments must be JSON
+- A plain value is read like a function: `await Injector.chrome.runtime.id()`
+- Events arrive while the page is open
+- `injectorRun.tabId` is the tab the script runs in
+
+Nothing is held back, so a script with this tick can use your logins on every website, and read or change your other scripts. You decide which scripts you trust. The tick does not come along when you import a file.
 
 Whoever opens the file is signed in as you. The time limit is for the file: a login that was loaded lasts until the website ends it, so use “Sign out of all devices” there to stop it. It does not work on websites that tie a login to one computer or network, or keep it in IndexedDB. Many services do not allow account sharing.
 

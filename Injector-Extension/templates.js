@@ -2629,15 +2629,259 @@ const SCRIPT_TEMPLATES = {
     description:
       "Opens an account in another browser without typing its password there. Saves the login of this website to a file, with or without a password.",
     category: "Site data",
-    version: 1,
+    version: 2,
     verified: true,
-    code: `// Leave "Run automatically" off. On the website where you are signed in, open
-// the Injector popup and press Run. A page of Injector opens, where you save
-// the login to a file. In the other browser: Injector, Settings, Load a login.
-//
-// Scripts cannot read login cookies, so Injector does this part itself, and
-// only when you press Run. No code runs on the website.
-Injector.moveLogin();`,
+    code: `// Leave "Run automatically" off. Open the website, then press Run in the
+// Injector popup. Save a login in one browser, load the file in the other.
+(() => {
+  // Other addresses whose cookies belong to this login, for example
+  // ['accounts.example.com'] when you sign in on another website.
+  const ALSO = [];
+  // How long a saved file can be used: hours, and the text for it.
+  const LIFETIMES = [['1', '1 hour'], ['24', '1 day'], ['168', '7 days']];
+
+  if (!injectorRun.manual) return;
+
+  const { panel, confirm } = Injector.ui;
+  const canLock = Boolean(crypto.subtle); // not on http:// websites
+  const host = location.hostname;
+
+  // ── Cookies ──
+  const bare = (name) => name.replace(/^www[.]/, '');
+  const domainOf = (cookie) => String(cookie?.domain || '').replace(/^[.]/, '').toLowerCase();
+  const under = (name, domain) => name === domain || name.endsWith('.' + domain);
+  // A cookie of this address, of a part of it, or of the address it is part of.
+  const belongs = (cookie, name) => {
+    const domain = domainOf(cookie);
+    if (!domain || !(under(domain, bare(name)) || under(name, domain))) return false;
+    const top = cookie.partitionKey?.topLevelSite;
+    if (!top) return true;
+    try {
+      return under(host, new URL(top).hostname);
+    } catch {
+      return false;
+    }
+  };
+
+  // A private window keeps its cookies apart from the other windows.
+  const findStore = async () => {
+    const stores = await Injector.chrome.cookies.getAllCookieStores();
+    return stores.find((store) => store.tabIds.includes(injectorRun.tabId))?.id;
+  };
+
+  const cookiesOf = async (names, storeId) => {
+    const found = new Map();
+    for (const name of names) {
+      const address = location.protocol + '//' + name;
+      const questions = [{ url: address + '/' }, { domain: bare(name) }];
+      if (name === host) questions.push({ url: location.href });
+      for (const question of questions) {
+        const cookies = await Injector.chrome.cookies.getAll({ ...question, partitionKey: {}, ...(storeId && { storeId }) });
+        cookies.filter((cookie) => belongs(cookie, name)).forEach((cookie) => {
+          found.set(JSON.stringify([cookie.name, cookie.domain, cookie.path, cookie.partitionKey]), cookie);
+        });
+      }
+    }
+    return [...found.values()];
+  };
+
+  const urlOf = (cookie) => (cookie.secure ? 'https:' : location.protocol) + '//' + domainOf(cookie) + (cookie.path || '/');
+  const removeCookies = async (cookies, storeId) => {
+    for (const cookie of cookies) {
+      const { name, partitionKey } = cookie;
+      await Injector.chrome.cookies.remove({ url: urlOf(cookie), name, ...(partitionKey && { partitionKey }), ...(storeId && { storeId }) });
+    }
+  };
+  // Returns the names of the cookies the browser refused.
+  const setCookies = async (cookies, storeId) => {
+    const refused = [];
+    for (const cookie of cookies) {
+      const { name, value, path = '/', partitionKey, expirationDate } = cookie;
+      const details = {
+        url: urlOf(cookie), name, value, path,
+        secure: Boolean(cookie.secure), httpOnly: Boolean(cookie.httpOnly), sameSite: cookie.sameSite || 'unspecified',
+        // A cookie for one address only must not name a domain.
+        ...(!cookie.hostOnly && { domain: cookie.domain }),
+        ...(!cookie.session && expirationDate && { expirationDate }),
+        ...(partitionKey && { partitionKey }),
+        ...(storeId && { storeId }),
+      };
+      const done = await Injector.chrome.cookies.set(details).catch(() => null);
+      if (!done) refused.push(name);
+    }
+    return refused;
+  };
+
+  // ── What the page itself keeps. Injector's own settings stay where they are ──
+  const isOurs = (key) => /^_*injector/i.test(key);
+  const readBox = (box) => Object.fromEntries(Object.keys(box).filter((key) => !isOurs(key)).map((key) => [key, box.getItem(key)]));
+  const writeBox = (box, items) => {
+    Object.keys(box).filter((key) => !isOurs(key)).forEach((key) => box.removeItem(key));
+    Object.entries(items).forEach(([key, value]) => box.setItem(key, value));
+  };
+
+  // ── The file. With a password: AES-GCM, key from PBKDF2 with 600,000 rounds ──
+  const SCHEMA = 'injector-login';
+  const bytes = (text) => new TextEncoder().encode(text);
+  const toText = (data) => {
+    let out = '';
+    for (const byte of new Uint8Array(data)) out += String.fromCharCode(byte);
+    return btoa(out);
+  };
+  const fromText = (text) => Uint8Array.from(atob(text), (letter) => letter.charCodeAt(0));
+  // Readable without the password, but cannot be changed unnoticed.
+  const label = (file) => bytes(JSON.stringify([file.schema, file.version, file.site, file.made, file.until]));
+  const keyFor = async (password, salt, use) => {
+    const raw = await crypto.subtle.importKey('raw', bytes(password), 'PBKDF2', false, ['deriveKey']);
+    return crypto.subtle.deriveKey({ name: 'PBKDF2', hash: 'SHA-256', salt, iterations: 600000 }, raw, { name: 'AES-GCM', length: 256 }, false, [use]);
+  };
+
+  const pack = async (login, password, hours) => {
+    const made = Date.now();
+    const file = { schema: SCHEMA, version: 1, site: location.origin, made, until: made + hours * 3600000, locked: Boolean(password) };
+    if (!password) return JSON.stringify({ ...file, login }, null, 1);
+    const salt = crypto.getRandomValues(new Uint8Array(16));
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const key = await keyFor(password, salt, 'encrypt');
+    const data = await crypto.subtle.encrypt({ name: 'AES-GCM', iv, additionalData: label(file) }, key, bytes(JSON.stringify(login)));
+    return JSON.stringify({ ...file, salt: toText(salt), iv: toText(iv), data: toText(data) }, null, 1);
+  };
+
+  const unpack = async (text, password) => {
+    let file = null;
+    try {
+      file = JSON.parse(text);
+    } catch {}
+    if (file?.schema !== SCHEMA) throw new Error('This is not a login file.');
+    if (file.version !== 1) throw new Error('This file is from a newer version of this script.');
+    if (file.site !== location.origin) throw new Error('This file is for ' + file.site + '. Open that website and press Run there.');
+    if (!(file.until > Date.now())) throw new Error('This file has expired. Ask for a new one.');
+    let login = file.login;
+    if (file.locked) {
+      if (!canLock) throw new Error('This website has no https, so the browser cannot open a file with a password here.');
+      if (!password) throw new Error('This file needs its password.');
+      try {
+        const key = await keyFor(password, fromText(file.salt), 'decrypt');
+        login = JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: fromText(file.iv), additionalData: label(file) }, key, fromText(file.data))));
+      } catch {
+        throw new Error('That password does not open this file.');
+      }
+    }
+    const isMap = (given) => given && typeof given === 'object' && !Array.isArray(given) && Object.values(given).every((value) => typeof value === 'string');
+    if (!login || !Array.isArray(login.cookies) || !isMap(login.local) || !isMap(login.session)) throw new Error('This file is damaged.');
+    return login;
+  };
+
+  // Easy to read out loud: no 0 and o, no 1, l and i. About 59 bits.
+  const newPassword = () => {
+    const letters = 'abcdefghjkmnpqrstuvwxyz23456789';
+    const picked = [];
+    while (picked.length < 12) {
+      const [n] = crypto.getRandomValues(new Uint8Array(1));
+      if (n < 248) picked.push(letters[n % 31]);
+    }
+    return [0, 4, 8].map((at) => picked.slice(at, at + 4).join('')).join('-');
+  };
+
+  // ── Save ──
+  const save = async ({ password = '', hours }, win) => {
+    password = password.trim();
+    if (password && password.length < 8) throw new Error('Use at least 8 characters, or leave the password empty.');
+    const cookies = await cookiesOf([host, ...ALSO], await findStore());
+    const login = { path: location.pathname, cookies, local: readBox(localStorage), session: readBox(sessionStorage) };
+    const databases = await indexedDB.databases().catch(() => []);
+    const elsewhere = databases.length > 0;
+    if (!cookies.length && !Object.keys(login.local).length && !Object.keys(login.session).length) {
+      throw new Error(elsewhere ? 'This website keeps its data in IndexedDB, which this script does not copy.' : 'This website keeps nothing here. Are you signed in?');
+    }
+    const url = URL.createObjectURL(new Blob([await pack(login, password, Number(hours))], { type: 'application/json' }));
+    Object.assign(document.createElement('a'), { href: url, download: 'injector-login-' + host + '.json' }).click();
+    setTimeout(() => URL.revokeObjectURL(url), 10000);
+    win.say('Saved. ' + (password ? 'Send the password another way than the file, for example by phone.' : 'Anyone who gets this file can use it. Delete it after use.') +
+      (elsewhere ? ' This website also uses IndexedDB, which is not in the file. Try the file before you count on it.' : ''));
+  };
+
+  const openSave = () => {
+    const win = panel({
+      title: 'Save this login',
+      text: 'Whoever opens the file is signed in as you on ' + host + '. Give it only to someone you would trust with the account.' +
+        (canLock ? '' : ' This website has no https, so the file cannot have a password.'),
+      fields: {
+        ...(canLock && { password: { label: 'Password for the file', value: newPassword(), hint: 'Only for this file. Empty means no password.' } }),
+        hours: { label: 'The file works for', options: LIFETIMES, value: '24' },
+      },
+      buttons: {
+        'Save the file': (values) => save(values, win),
+        ...(canLock && { 'Copy password': async (values) => {
+          await navigator.clipboard.writeText(values.password.trim());
+          win.say('Password copied.');
+        } }),
+      },
+    });
+  };
+
+  // ── Load ──
+  const load = async (file, password) => {
+    if (!file) throw new Error('Choose the file first.');
+    const login = await unpack(await file.text(), password.trim());
+    const now = Date.now() / 1000;
+    const alive = login.cookies.filter((cookie) => cookie.session || !(cookie.expirationDate < now));
+
+    const names = [host, ...ALSO];
+    const isKnown = (cookie) => names.some((name) => belongs(cookie, name));
+    const others = [...new Set(alive.filter((cookie) => !isKnown(cookie)).map(domainOf).filter(Boolean))];
+    if (others.length && (await confirm({ title: 'Load cookies of other websites too?', text: 'The file also has cookies of ' + others.join(', ') + '. They replace yours there.', yes: 'Load them', no: 'Leave them out' }))) names.push(...others);
+    const cookies = alive.filter(isKnown);
+
+    // The path comes from the file, so it must stay on this website.
+    const target = location.origin + (/^[/](?![/])/.test(login.path || '') ? login.path : '/');
+    const storeId = await findStore();
+    const old = { cookies: await cookiesOf(names, storeId), local: readBox(localStorage), session: readBox(sessionStorage) };
+    try {
+      // Two logins mixed together often work as neither, so the old one goes.
+      await removeCookies(old.cookies, storeId);
+      const refused = await setCookies(cookies, storeId);
+      if (refused.length) {
+        const go = refused.length < cookies.length && (await confirm({ title: 'Continue without some parts?', text: 'The browser refused: ' + refused.slice(0, 6).join(', ') + (refused.length > 6 ? ' and more' : '') + '. You may not be signed in.', yes: 'Continue', no: 'Undo' }));
+        if (!go) throw new Error('The browser refused parts of this login.');
+      }
+      // Last, so the page has no time to write its own data over it.
+      writeBox(localStorage, login.local);
+      writeBox(sessionStorage, login.session);
+    } catch (error) {
+      const lost = await cookiesOf(names, storeId).then((added) => removeCookies(added, storeId)).then(() => setCookies(old.cookies, storeId)).catch(() => ['?']);
+      try {
+        writeBox(localStorage, old.local);
+        writeBox(sessionStorage, old.session);
+      } catch {
+        lost.push('?');
+      }
+      throw new Error(error.message + (lost.length ? ' Your own login could not be put back completely. Sign in again if you need it.' : ' Your own login was put back.'));
+    }
+    location.replace(target);
+  };
+
+  const openLoad = () => {
+    const input = Object.assign(document.createElement('input'), { type: 'file', accept: '.json,application/json' });
+    input.setAttribute('aria-label', 'Login file');
+    panel({
+      title: 'Load a login',
+      text: 'You will be signed in to ' + host + ' as the person who made the file. It replaces your own login here.',
+      content: input,
+      fields: { password: { label: 'Password of the file', type: 'password', hint: 'Leave it empty if the file has none.' } },
+      buttons: { 'Sign in': ({ password }) => load(input.files[0], password) },
+    });
+  };
+
+  const start = panel({
+    title: 'Move a login',
+    text: 'Open an account in another browser without typing its password there. The login travels in a file and is sent nowhere.',
+    buttons: {
+      'Save this login': () => { start.close(); openSave(); },
+      'Load a login': { kind: 'main', run: () => { start.close(); openLoad(); } },
+    },
+  });
+})();`,
   },
 
   telegramNotificationSample: {

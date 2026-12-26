@@ -334,7 +334,7 @@ class OptionsManager {
               <option value="main">The page (default)</option><option value="isolated" ${isolated ? "selected" : ""}>Isolated world, apart from the page</option></select></div>
             <div><label class="lab" for="f-endpoints">Addresses it may contact, one per line</label><textarea class="field code-line" id="f-endpoints" rows="2" spellcheck="false" placeholder="https://api.example.com">${esc((v.networkPermissions || []).join("\n"))}</textarea></div>
           </div>
-          <p class="hint" id="apiHint">Only the isolated world has <code>Injector.request</code>, <code>store</code>, <code>notify</code> and <code>download</code>. A script that uses them goes there by itself. It can still change the page.</p>
+          <p class="hint" id="apiHint">Only the isolated world has <code>Injector.request</code>, <code>store</code>, <code>notify</code>, <code>download</code> and <code>chrome</code>. A script that uses them goes there by itself. It can still change the page.</p>
         </details>
         <label class="check"><input type="checkbox" id="secConfirm" required><span>${must} I trust this code. It can read and change everything on the pages above.${template && !template.verified ? " This template has not been tested one by one, so read it first." : ""}</span></label>
       </div>
@@ -553,6 +553,10 @@ class OptionsManager {
       asks[0].focus();
       return InjectorUI.toast(asks.length > 1 ? "This script asks for permissions. Allow them if you agree." : "This script asks for a permission. Allow it if you agree.", "error");
     }
+    const wanted = script.grants.includes("chrome") ? InjectorNeeds.permissionsFor(script.code, chrome.runtime.getManifest().optional_permissions) : [];
+    if (wanted.length && !(await this.allow(wanted))) {
+      return InjectorUI.toast(`Not saved. The code needs these Chrome permissions: ${wanted.join(", ")}.`, "error");
+    }
     const button = box.querySelector(".save-btn");
     button.disabled = true;
     const res = await InjectorUI.send({
@@ -567,6 +571,11 @@ class OptionsManager {
     this.goTo("scripts", false);
     if (script.executionContext === "isolated" && !this.userScripts) return InjectorUI.toast("Saved. It needs “Allow User Scripts”: turn it on in Settings.");
     InjectorUI.toast(script.enabled ? "Saved. Reload the website to see it." : "Saved. It is off: switch it on, or press Run in the popup.");
+  }
+
+  /** Chrome asks the user, unless it was allowed before. */
+  allow(permissions) {
+    return chrome.permissions.request({ permissions }).catch(() => false);
   }
 
   /* ── TEMPLATES ── */
@@ -770,6 +779,17 @@ class OptionsManager {
   async setupSettings() {
     this.$("set-export").addEventListener("click", () => this.exportScripts());
     this.$("set-import").addEventListener("click", () => this.importScripts());
+    const everything = { permissions: chrome.runtime.getManifest().optional_permissions };
+    const drawAll = async () => {
+      const has = await chrome.permissions.contains(everything);
+      this.$("allBtn").disabled = has;
+      this.$("allBtn").textContent = has ? "Allowed" : "Allow all";
+    };
+    this.$("allBtn").addEventListener("click", async () => {
+      if (!(await this.allow(everything.permissions))) InjectorUI.toast("Chrome did not allow them", "error");
+      drawAll();
+    });
+    drawAll();
     this.$("set-deleteAll").addEventListener("click", () => this.deleteAll());
     this.$("usBtn").addEventListener("click", () => this.enableUserScripts());
     // The switch lives on Chrome's page, so look again when the user returns.
@@ -843,12 +863,18 @@ class OptionsManager {
       });
       if (!yes) return;
       let failed = 0;
+      let untick = 0;
       for (const [id, data] of entries) {
-        const res = await InjectorUI.send({ action: "saveScript", scriptId: id, scriptData: { ...data, pattern: data.pattern || id } });
+        // Every Chrome API is too much to come along with a file. The user ticks it here.
+        const all = Array.isArray(data.grants) ? data.grants : [];
+        const grants = all.filter((name) => name !== "chrome");
+        if (grants.length < all.length) untick++;
+        const res = await InjectorUI.send({ action: "saveScript", scriptId: id, scriptData: { ...data, grants, pattern: data.pattern || id } });
         if (res.error) failed++;
       }
       this.goTo("scripts");
-      InjectorUI.toast(failed ? `${failed} could not be imported` : `Imported ${count}`, failed ? "error" : "");
+      const note = untick ? `. Edit ${untick === 1 ? "one of them" : `${untick} of them`} to allow every Chrome API again` : "";
+      InjectorUI.toast((failed ? `${failed} could not be imported` : `Imported ${count}`) + note, failed ? "error" : "");
     });
     input.click();
   }

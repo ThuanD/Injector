@@ -81,6 +81,7 @@ jobs:
           - Injector.ui: ready-made windows, forms, buttons and messages for your scripts
           - Private storage, notifications and file downloads, allowed for each script
           - API requests and webhooks to the addresses you approve
+          - Injector.chrome: every Chrome API for the scripts you allow, such as cookies, tabs and history
           - Move a Login template: open an account in another browser from a file, with an optional password
           - Script backup and import via JSON
           

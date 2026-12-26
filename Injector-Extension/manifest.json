@@ -2,15 +2,28 @@
   "manifest_version": 3,
   "name": "Injector - Run your scripts on any website",
   "short_name": "Injector",
-  "version": "2.5.1",
+  "version": "2.6.0",
   "description": "User script manager. Hide parts of websites, auto-scroll, block pop-ups, and run your own JavaScript on the pages you choose.",
   "icons": {
     "16": "icons/icon16.png",
     "48": "icons/icon48.png",
     "128": "icons/icon128.png"
   },
-  "permissions": ["storage", "scripting", "userScripts", "notifications", "downloads"],
-  "optional_permissions": ["cookies"],
+  "permissions": [
+    "storage", "scripting", "userScripts", "notifications", "downloads",
+    "debugger", "declarativeNetRequest", "proxy", "tts", "ttsEngine",
+    "fontSettings", "unlimitedStorage", "webAuthenticationProxy"
+  ],
+  "optional_permissions": [
+    "bookmarks", "browsingData", "background", "alarms", "clipboardRead", "clipboardWrite",
+    "contentSettings", "contextMenus", "cookies", "declarativeContent",
+    "declarativeNetRequestFeedback", "desktopCapture", "downloads.open", "downloads.ui", "favicon",
+    "gcm", "history", "identity", "identity.email", "idle", "management",
+    "nativeMessaging", "offscreen", "pageCapture", "power", "privacy", "publicSuffix",
+    "readingList", "search", "sessions", "sidePanel", "system.cpu", "system.display",
+    "system.memory", "system.storage", "tabCapture", "tabGroups", "tabs", "topSites",
+    "webNavigation", "webRequest"
+  ],
   "host_permissions": ["*://*/*"],
   "background": {
     "service_worker": "background.js"

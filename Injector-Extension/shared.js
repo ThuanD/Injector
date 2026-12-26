@@ -66,26 +66,35 @@ const InjectorMatch = (() => {
 const InjectorNeeds = (() => {
   // These talk to the extension, so they only exist where the page cannot
   // pretend to be the script. That place needs "Allow User Scripts".
-  const PRIVATE = ["request", "store", "notify", "download"];
+  const PRIVATE = ["request", "store", "notify", "download", "chrome"];
   // These reach outside the browser tab, so the user ticks them for each script.
   const GRANTS = {
     notify: "Show notifications",
     download: "Save files to your computer",
+    chrome: "Use every Chrome API: cookies and logins of all websites, tabs, history and more",
   };
 
   function of(code) {
     const text = String(code || "").replace(/^\s*\/\/.*$/gm, "");
-    return new Set([...text.matchAll(/\bInjector\s*\??\.\s*(ui|request|store|notify|download)\b/g)].map((m) => m[1]));
+    return new Set([...text.matchAll(/\bInjector\s*\??\.\s*(ui|request|store|notify|download|chrome)\b/g)].map((m) => m[1]));
   }
   const isolated = (script) =>
     script?.executionContext === "isolated" || PRIVATE.some((name) => of(script?.code).has(name));
 
-  /**
-   * A script that is only "Injector.moveLogin();" opens a page of Injector. No
-   * code runs on the website, and no script ever gets to see a cookie.
-   */
-  const opensLogin = (script) =>
-    /^Injector\.moveLogin\(\);?$/.test(String(script?.code || "").replace(/^\s*\/\/.*$/gm, "").trim());
+  /** The Chrome permission a call such as ["history", "search"] needs. */
+  const permissionOf = (path, names) => {
+    const call = path.join(".");
+    if (call === "identity.getProfileUserInfo") return "identity.email";
+    if (call === "downloads.setUiOptions") return "downloads.ui";
+    const fits = names.filter((name) => call === name || call.startsWith(name + "."));
+    return fits.sort((a, b) => b.length - a.length)[0];
+  };
+  /** The Chrome permissions a script names, out of the ones Injector may ask for. */
+  const permissionsFor = (code, names) => {
+    const calls = String(code || "").replace(/^\s*\/\/.*$/gm, "").matchAll(/\bInjector\s*\??\.\s*chrome((?:\s*\??\.\s*\w+)+)/g);
+    const found = [...calls].map((m) => permissionOf(m[1].match(/\w+/g), names));
+    return [...new Set(found.filter(Boolean))];
+  };
 
-  return { of, isolated, opensLogin, GRANTS };
+  return { of, isolated, permissionOf, permissionsFor, GRANTS };
 })();
