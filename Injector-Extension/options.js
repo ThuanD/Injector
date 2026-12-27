@@ -324,8 +324,8 @@ class OptionsManager {
           <div><label class="lab" for="f-code">JavaScript or CSS ${must}</label>${starting ? `<div class="starters" role="group" aria-label="Start with"><span>Start with</span>${InjectorStarters.map((s, i) => `<button type="button" data-starter="${i}">${esc(s.label)}</button>`).join("")}</div>` : ""}<textarea class="field code" id="f-code" required spellcheck="false" placeholder=".sidebar { display: none !important; }">${esc(v.code)}</textarea><p class="hint code-hint" id="codeHint" role="status"></p></div>
           <div><label class="lab" for="f-desc">Note to yourself (optional)</label><textarea class="field" id="f-desc" rows="2">${esc(v.description)}</textarea></div>
         </section>
-        <details ${isolated ? "open" : ""}>
-          <summary>Advanced: what it may do outside the page (optional)</summary>
+        <details ${isolated || InjectorNeeds.early(v) ? "open" : ""}>
+          <summary>Advanced: when it starts and what it may do outside the page (optional)</summary>
           <div class="grants" role="group" aria-label="This script may">
             ${Object.entries(InjectorNeeds.GRANTS).map(([name, label]) => `<label class="check"><input type="checkbox" id="g-${name}" ${v.grants?.includes(name) ? "checked" : ""}><span>${label}</span></label>`).join("")}
           </div>
@@ -334,6 +334,12 @@ class OptionsManager {
               <option value="main">The page (default)</option><option value="isolated" ${isolated ? "selected" : ""}>Isolated world, apart from the page</option></select></div>
             <div><label class="lab" for="f-endpoints">Addresses it may contact, one per line</label><textarea class="field code-line" id="f-endpoints" rows="2" spellcheck="false" placeholder="https://api.example.com">${esc((v.networkPermissions || []).join("\n"))}</textarea></div>
           </div>
+          <div class="two">
+            <div><label class="lab" for="f-runat">Starts</label><select class="field" id="f-runat">
+              <option value="end">When the page has loaded (default)</option><option value="start" ${v.runAt === "start" ? "selected" : ""}>Before the page’s own scripts</option></select></div>
+            <label class="check frames"><input type="checkbox" id="f-frames" ${v.allFrames ? "checked" : ""}><span>Also run inside frames, such as embedded players and ads</span></label>
+          </div>
+          <p class="hint" id="earlyHint"></p>
           <p class="hint" id="apiHint">Only the isolated world has <code>Injector.request</code>, <code>store</code>, <code>notify</code>, <code>download</code> and <code>chrome</code>. A script that uses them goes there by itself. It can still change the page.</p>
         </details>
         <label class="check"><input type="checkbox" id="secConfirm" required><span>${must} I trust this code. It can read and change everything on the pages above.${template && !template.verified ? " This template has not been tested one by one, so read it first." : ""}</span></label>
@@ -351,6 +357,8 @@ class OptionsManager {
       code: f("f-code").value.trim(),
       enabled: f("f-enabled").checked,
       executionContext: f("f-context").value,
+      runAt: f("f-runat").value,
+      allFrames: f("f-frames").checked,
       endpoints: f("f-endpoints").value,
       grants: Object.keys(InjectorNeeds.GRANTS).filter((name) => f(`g-${name}`).checked),
     });
@@ -376,6 +384,16 @@ class OptionsManager {
       else f("apiHint").innerHTML = apiText;
     };
     f("f-context").addEventListener("change", hintApi);
+    const hintEarly = () => {
+      const early = InjectorNeeds.early(read());
+      f("earlyHint").classList.toggle("error", early && !this.userScripts);
+      f("earlyHint").textContent = !early ? ""
+        : !this.userScripts ? "This needs “Allow User Scripts” in Settings. Without it, the script starts later and only in the page itself."
+        : f("f-runat").value === "start" ? "document.body does not exist yet when the script starts." : "";
+    };
+    f("f-runat").addEventListener("change", hintEarly);
+    f("f-frames").addEventListener("change", hintEarly);
+    hintEarly();
     // Mistakes show while typing, after a short pause.
     let typing;
     const checkCode = async () => {
@@ -570,6 +588,7 @@ class OptionsManager {
     if (id && this.ask.fix === id) this.stopFix();
     this.goTo("scripts", false);
     if (script.executionContext === "isolated" && !this.userScripts) return InjectorUI.toast("Saved. It needs “Allow User Scripts”: turn it on in Settings.");
+    if (InjectorNeeds.early(script) && !this.userScripts) return InjectorUI.toast("Saved. To work fully it needs “Allow User Scripts”: turn it on in Settings.");
     InjectorUI.toast(script.enabled ? "Saved. Reload the website to see it." : "Saved. It is off: switch it on, or press Run in the popup.");
   }
 

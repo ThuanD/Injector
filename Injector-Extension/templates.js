@@ -395,9 +395,9 @@ const SCRIPT_TEMPLATES = {
   autoScroll: {
     name: "Auto-Scroll",
     description:
-      "Scrolls the page for you: smooth, in steps or in a loop. Set the speed on the page and press Esc to pause.",
+      "Scrolls the page for you: smooth, in steps or in a loop. Set the speed on the page and press Esc to pause. You can still scroll yourself with the mouse or the arrow keys.",
     category: "Automation",
-    version: 1,
+    version: 2,
     verified: true,
     code: `(function autoScroll() {
   'use strict';
@@ -473,9 +473,37 @@ const SCRIPT_TEMPLATES = {
     else position = Math.min(Math.max(next, 0), max);
     area.scrollTo({ top: position, behavior });
   };
+  // While you scroll yourself, it waits, and then carries on from there. Moving
+  // the page meanwhile would cut off the browser's own smooth scrolling.
+  let handUntil = 0;
+  let touching = false;
+  let seen = 0;
+  const byHand = () => { handUntil = Math.max(handUntil, performance.now() + 250); };
+  const waiting = () => {
+    const top = area.scrollTop;
+    if (Math.abs(top - position) > 2 && settings.mode !== 'step') byHand(); // the scrollbar
+    if (!touching && performance.now() > handUntil) return false;
+    if (top !== seen) byHand(); // still gliding
+    seen = position = top;
+    return true;
+  };
+  const KEYS = ['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '];
+  window.addEventListener('wheel', (event) => { if (!event.ctrlKey) byHand(); }, { capture: true, passive: true });
+  window.addEventListener('touchmove', () => { touching = true; byHand(); }, { capture: true, passive: true });
+  ['touchend', 'touchcancel'].forEach((type) => window.addEventListener(type, () => {
+    if (touching) byHand();
+    touching = false;
+  }, { capture: true, passive: true }));
+  window.addEventListener('keydown', (event) => {
+    if (!KEYS.includes(event.key)) return;
+    const el = event.composedPath()[0];
+    if (el.isContentEditable || el.matches?.('input, textarea, select') || (event.key === ' ' && el.matches?.('button, a, summary'))) return;
+    byHand();
+  }, true);
+
   const tick = (now) => {
     // Cap the gap so returning to a background tab does not jump the page.
-    move((settings.speed * Math.max(0, Math.min(now - last, 100))) / 1000, 'instant');
+    if (!waiting()) move((settings.speed * Math.max(0, Math.min(now - last, 100))) / 1000, 'instant');
     last = now;
     frame = requestAnimationFrame(tick);
   };
@@ -491,7 +519,7 @@ const SCRIPT_TEMPLATES = {
     last = performance.now();
     area = findArea();
     position = area.scrollTop;
-    if (settings.mode === 'step') timer = setInterval(() => move(settings.step, 'smooth'), 1000);
+    if (settings.mode === 'step') timer = setInterval(() => { if (!waiting()) move(settings.step, 'smooth'); }, 1000);
     else frame = requestAnimationFrame(tick);
     draw();
   };
@@ -602,9 +630,12 @@ const SCRIPT_TEMPLATES = {
   blockNewWindows: {
     name: "Block New Windows & Tabs",
     description:
-      "Stops pages from opening new tabs and windows. Links open in the current tab. Pop-ups to other sites are blocked, with a notice where you can open or allow them.",
+      "Stops pages from opening new tabs and windows. Links open in the current tab. Pop-ups to other sites are blocked, with a notice where you can open or allow them. Turn on “Allow User Scripts” in Settings, or some pop-ups still get through.",
     category: "Cleanup",
-    version: 1,
+    version: 2,
+    // Ads keep the real window.open for later, and many sit in a frame.
+    runAt: "start",
+    allFrames: true,
     code: `(function blockNewWindows() {
   'use strict';
 
@@ -624,8 +655,14 @@ const SCRIPT_TEMPLATES = {
   const nativeSubmit = HTMLFormElement.prototype.submit;
   const parse = (url, base) => { try { return new URL(String(url), base || document.baseURI); } catch (e) { return null; } };
   const isAllowed = (url) => Boolean(url) && allowed.has(url.host || location.host);
-  const sameSite = (url) => url.origin === location.origin;
+  const inFrame = window !== window.top;
+  // An ad frame opens its own address too, so in a frame of another site nothing counts as yours.
+  let foreign = false;
+  try { foreign = window.top.location.origin !== location.origin; } catch (e) { foreign = true; }
+  const sameSite = (url) => !foreign && url.origin === location.origin;
   const clicked = () => !navigator.userActivation || navigator.userActivation.isActive;
+  // Until when this tab may not go to another site: see "The tab itself".
+  let guardUntil = 0;
 
   // ── What happens instead of a new window ──
   // Same site: open it in this tab, if you clicked. Another site: block it and
@@ -678,6 +715,7 @@ const SCRIPT_TEMPLATES = {
         const target = raw && raw !== 'about:blank' ? parse(raw, w.document.baseURI) : null;
         if (name && !isNew(name)) return original.call(w, url, name, ...rest);
         if (isAllowed(target || new URL(location.origin))) return original.call(w, url, name, ...rest);
+        guardUntil = Date.now() + 1000;
         if (!raw || raw === 'about:blank') return standIn();
         instead(target);
         return null;
@@ -707,6 +745,17 @@ const SCRIPT_TEMPLATES = {
     if (event.target instanceof HTMLIFrameElement) lock(frame.get.call(event.target));
   }, true);
 
+  // ── The tab itself ──
+  // A pop-under opens your page in a new tab and turns this one into the ad. So
+  // right after a pop-up, the page may not take this tab to another site.
+  window.navigation?.addEventListener('navigate', (event) => {
+    if (Date.now() > guardUntil || !event.cancelable || event.downloadRequest !== null) return;
+    const target = parse(event.destination.url);
+    if (!target || !/^https?:$/.test(target.protocol) || target.origin === location.origin || isAllowed(target)) return;
+    event.preventDefault();
+    notice(target, Boolean(event.formData));
+  });
+
   // ── Links and forms ──
   const LINKS = 'a, area';
   const baseTarget = () => document.querySelector('base[target]')?.getAttribute('target');
@@ -722,8 +771,28 @@ const SCRIPT_TEMPLATES = {
   // Your own click: the link opens in this tab. Ctrl+click and middle click
   // still open a tab, because you asked for one.
   let current = null;
+  /** A big link you cannot see, laid over the page to catch your click. */
+  const isTrap = (link) => {
+    const box = link.getBoundingClientRect();
+    if (box.width * box.height < innerWidth * innerHeight * 0.3) return false;
+    for (let el = link; el; el = el.parentElement) if (Number(getComputedStyle(el).opacity) < 0.1) return true;
+    return !link.textContent.trim() && !link.querySelector('img, svg, video, picture, canvas') && getComputedStyle(link).backgroundImage === 'none';
+  };
   const onClick = (event) => {
     current = event.composedPath().find((el) => el.matches?.(LINKS)) || null;
+    const target = current && linkAddress(current);
+    const asked = event.ctrlKey || event.metaKey || event.shiftKey;
+    // In a frame there is no "this tab" to open another site in.
+    if (target && !asked && /^https?:$/.test(target.protocol) && !sameSite(target) && !isAllowed(target)
+      && (isTrap(current) || (inFrame && opensNew(current)))) {
+      if (event.type === 'click') {
+        event.preventDefault();
+        event.stopImmediatePropagation();
+        notice(target);
+      }
+      current = null;
+      return;
+    }
     if (current && opensNew(current)) keepHere(current);
   };
   ['pointerdown', 'mousedown', 'click'].forEach((type) => window.addEventListener(type, onClick, true));
@@ -808,7 +877,29 @@ const SCRIPT_TEMPLATES = {
   host.addEventListener('pointerenter', () => clearTimeout(timer));
   host.addEventListener('pointerleave', closeLater);
 
-  function notice(url, noOpen) {
+  // An ad frame is too small for the notice, so the page around it shows it.
+  const MESSAGE = 'injector-popup-blocked';
+  const allow = (name) => {
+    allowed.add(name);
+    try { localStorage.setItem(STORE, JSON.stringify([...allowed])); } catch (e) {}
+  };
+  window.addEventListener('message', (event) => {
+    const data = event.data?.[MESSAGE];
+    if (!data) return;
+    event.stopImmediatePropagation();
+    if (inFrame) {
+      if (event.source === window.top && typeof data.allow === 'string') allow(data.allow);
+      return;
+    }
+    const url = parse(data.url);
+    if (url && /^https?:$/.test(url.protocol)) notice(url, Boolean(data.noOpen), event.source);
+  }, true);
+
+  function notice(url, noOpen, from) {
+    if (inFrame) {
+      window.top.postMessage({ [MESSAGE]: { url: url.href, noOpen: Boolean(noOpen) } }, '*');
+      return;
+    }
     blocked++;
     const name = url.host || location.host;
     const text = document.createElement('span');
@@ -828,8 +919,8 @@ const SCRIPT_TEMPLATES = {
       box.append(button('Open', () => { nativeOpen(url.href, '_blank', 'noopener'); close(); }));
     }
     box.append(button('Always allow', () => {
-      allowed.add(name);
-      try { localStorage.setItem(STORE, JSON.stringify([...allowed])); } catch (e) {}
+      allow(name);
+      from?.postMessage({ [MESSAGE]: { allow: name } }, '*');
       text.textContent = name + ' is allowed. Click again on the page.';
       box.replaceChildren(text);
       closeLater();

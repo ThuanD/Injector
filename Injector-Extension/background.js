@@ -55,6 +55,10 @@ class BackgroundScriptManager {
       return true; // Keep message channel open for async responses
     });
 
+    chrome.storage.onChanged.addListener((changes, area) => {
+      if (area === "local" && (changes.userScripts || changes.settings)) this.syncEarly();
+    });
+
     this.setupUserScripts();
     this.setupNotifications();
   }
@@ -90,6 +94,7 @@ class BackgroundScriptManager {
   setupUserScripts() {
     if (!this.userScriptsReady() || this.userScriptsConfigured) return;
     this.userScriptsConfigured = true;
+    this.syncEarly();
     chrome.userScripts.configureWorld({ messaging: true });
     chrome.runtime.onUserScriptMessage.addListener((request, sender, sendResponse) => {
       if (request?.action !== "scriptCall") return false;
@@ -105,6 +110,69 @@ class BackgroundScriptManager {
         });
       });
     });
+  }
+
+  /**
+   * Scripts that start before the page, or also run in frames, are handed to
+   * Chrome. A message from the page would arrive after the site's own scripts.
+   */
+  syncEarly() {
+    const PREFIX = "injector-early:"; // a script may register others of its own
+    this.earlyQueue = (this.earlyQueue || Promise.resolve())
+      .then(async () => {
+        if (!this.userScriptsReady()) return;
+        const { userScripts, settings } = await chrome.storage.local.get(["userScripts", "settings"]);
+        const wanted = new Map();
+        if (settings?.autoRun !== false) {
+          for (const [id, script] of Object.entries(userScripts || {})) {
+            if (script.enabled === false || !InjectorNeeds.early(script)) continue;
+            wanted.set(PREFIX + id, {
+              id: PREFIX + id,
+              matches: ["<all_urls>"], // the code checks the address itself
+              allFrames: Boolean(script.allFrames),
+              runAt: script.runAt === "start" ? "document_start" : "document_end",
+              world: InjectorNeeds.isolated(script) ? "USER_SCRIPT" : "MAIN",
+              js: [{ code: await this.earlyCode(id, script) }],
+            });
+          }
+        }
+        const same = (a, b) => ["allFrames", "runAt", "world"].every((k) => a[k] === b[k]) && a.js?.[0]?.code === b.js[0].code;
+        const old = [];
+        for (const now of await chrome.userScripts.getScripts()) {
+          if (!now.id.startsWith(PREFIX)) continue;
+          if (wanted.has(now.id) && same(now, wanted.get(now.id))) wanted.delete(now.id);
+          else old.push(now.id);
+        }
+        if (old.length) await chrome.userScripts.unregister({ ids: old });
+        if (wanted.size) await chrome.userScripts.register([...wanted.values()]);
+      })
+      .catch((error) => console.error("Could not prepare the early scripts:", error));
+    return this.earlyQueue;
+  }
+
+  /** Where an early script leaves its result, until content.js asks for it. */
+  async earlyKey(scriptId) {
+    return "__injector_" + (await this.passFor(`early:${scriptId}`)).slice(0, 24);
+  }
+
+  /**
+   * The pattern is about the page in the tab. A frame of another site can only
+   * see that page's origin, so there the pattern has to cover the whole site.
+   */
+  async earlyCode(scriptId, script) {
+    return `(() => {
+      let page = location.href;
+      if (window !== top) {
+        try {
+          page = top.location.href;
+        } catch {
+          page = [...(location.ancestorOrigins || [])].pop() + "/";
+        }
+      }
+      if (!${InjectorMatch.source}(page, ${JSON.stringify(script.pattern || scriptId)})) return;
+      const result = ${await this.wrap(scriptId, script, "{ manual: false }")};
+      if (window === top) Object.defineProperty(window, ${JSON.stringify(await this.earlyKey(scriptId))}, { value: result, configurable: true });
+    })()`;
   }
 
   /**
@@ -666,28 +734,43 @@ class BackgroundScriptManager {
     })();`;
   }
 
-  async runWithUserScripts(tabId, scriptId, script, manual) {
-    const isolated = InjectorNeeds.isolated(script);
-    const api = isolated ? await this.privateApi(scriptId, script) : this.uiFor(scriptId, script);
-    const code = `(() => {
+  /** The script with its Injector functions, as an expression that gives the result. */
+  async wrap(scriptId, script, run) {
+    const api = InjectorNeeds.isolated(script) ? await this.privateApi(scriptId, script) : this.uiFor(scriptId, script);
+    return `(() => {
       try {
         ${api}
         (function (injectorRun) {
 ${script.code}
-        }).call(window, { manual: ${Boolean(manual)}, tabId: ${tabId} });
+        }).call(window, ${run});
         return { ok: true };
       } catch (error) {
         console.error("[Injector] " + ${JSON.stringify(String(script.name))} + ":", error);
         return { error: String((error && error.message) || error) };
       }
     })()`;
+  }
 
-    const [frame] = await chrome.userScripts.execute({
-      target: { tabId },
-      world: isolated ? "USER_SCRIPT" : "MAIN",
+  async runWithUserScripts(tabId, scriptId, script, manual) {
+    let code = await this.wrap(scriptId, script, `{ manual: ${Boolean(manual)}, tabId: ${tabId} }`);
+    if (!manual && InjectorNeeds.early(script)) {
+      // Chrome has started it already: take that result and do not run it twice.
+      const key = JSON.stringify(await this.earlyKey(scriptId));
+      code = `(() => {
+        const done = window[${key}];
+        if (!done) return ${code};
+        delete window[${key}];
+        return done;
+      })()`;
+    }
+
+    const frames = await chrome.userScripts.execute({
+      target: { tabId, ...(manual && script.allFrames ? { allFrames: true } : {}) },
+      world: InjectorNeeds.isolated(script) ? "USER_SCRIPT" : "MAIN",
       injectImmediately: true,
       js: [{ code }],
     });
+    const frame = frames.find((f) => f.frameId === 0) || frames[0];
     if (frame?.error) return { error: frame.error };
     return frame?.result?.ok
       ? { ok: true }

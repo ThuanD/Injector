@@ -2,7 +2,7 @@
 
 > Make any website behave. A free, open-source Chrome extension that runs scripts on the pages you choose: hide clutter, auto-scroll, or anything you can describe.
 
-![Version](https://img.shields.io/badge/version-2.6.0-ff6b1a?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.6.1-ff6b1a?style=flat-square)
 ![License](https://img.shields.io/badge/license-GPL--3.0-ff6b1a?style=flat-square)
 ![Manifest](https://img.shields.io/badge/manifest-v3-ff6b1a?style=flat-square)
 ![Price](https://img.shields.io/badge/price-free-ff6b1a?style=flat-square)
@@ -107,6 +107,15 @@ The names are those of the [Chrome extension APIs](https://developer.chrome.com/
 Nothing is held back, so a script with this tick can use your logins on every website, and read or change your other scripts. You decide which scripts you trust. The tick does not come along when you import a file.
 
 Whoever opens the file is signed in as you. The time limit is for the file: a login that was loaded lasts until the website ends it, so use “Sign out of all devices” there to stop it. It does not work on websites that tie a login to one computer or network, or keep it in IndexedDB. Many services do not allow account sharing.
+
+### When and where a script starts
+
+Under **Advanced** in the editor. Both need **Allow User Scripts**:
+
+- **Starts: Before the page’s own scripts** runs before the website can do anything. `document.body` does not exist yet
+- **Also run inside frames** covers embedded players and ads. In a frame of another website, the address must cover the whole site, such as `*.example.com`
+
+**Block New Windows & Tabs** uses both.
 
 ### URL Pattern
 

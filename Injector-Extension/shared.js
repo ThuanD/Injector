@@ -59,7 +59,10 @@ const InjectorMatch = (() => {
     }
   }
 
-  return { matches, describe, splitSelectors, isSelector };
+  /** The same check as text, for code that has to decide on the page itself. */
+  const source = `(() => { const toRegex = ${toRegex}; const hostOnly = ${hostOnly}; ${matches} return matches; })()`;
+
+  return { matches, source, describe, splitSelectors, isSelector };
 })();
 
 /** What a script asks of Injector, read from its code. */
@@ -81,6 +84,9 @@ const InjectorNeeds = (() => {
   const isolated = (script) =>
     script?.executionContext === "isolated" || PRIVATE.some((name) => of(script?.code).has(name));
 
+  /** Must Chrome start this one itself, before the page or inside its frames? */
+  const early = (script) => script?.runAt === "start" || Boolean(script?.allFrames);
+
   /** The Chrome permission a call such as ["history", "search"] needs. */
   const permissionOf = (path, names) => {
     const call = path.join(".");
@@ -96,5 +102,5 @@ const InjectorNeeds = (() => {
     return [...new Set(found.filter(Boolean))];
   };
 
-  return { of, isolated, permissionOf, permissionsFor, GRANTS };
+  return { of, isolated, early, permissionOf, permissionsFor, GRANTS };
 })();
