@@ -397,9 +397,9 @@ const SCRIPT_TEMPLATES = {
   autoScroll: {
     name: "Auto-Scroll",
     description:
-      "Scrolls the page for you: smooth, in steps or in a loop. Set the speed on the page and press Esc to pause. You can still scroll yourself with the mouse or the arrow keys.",
+      "Scrolls the page for you: smooth, in steps or in a loop. Set the speed on the page, and press S to pause or go on. You can still scroll yourself with the mouse or the arrow keys.",
     category: "Automation",
-    version: 2,
+    version: 3,
     verified: true,
     code: `(function autoScroll() {
   'use strict';
@@ -411,6 +411,7 @@ const SCRIPT_TEMPLATES = {
     speed: 120,          // pixels per second, 20 to 800
     step: 200,           // pixels per jump in step mode, one jump a second
   };
+  const KEY = 's';       // pauses and goes on again. '' switches it off
 
   // Already here: a single-page app only changed its address. Run in the popup
   // brings the controls back after you closed them.
@@ -594,7 +595,7 @@ const SCRIPT_TEMPLATES = {
   const panel = make('div', { className: 'panel', hidden: true },
     ...choices('Mode', 'mode', ['smooth', 'step', 'loop']),
     ...choices('Direction', 'direction', ['down', 'up']),
-    speed, step, make('p', {}, 'Press Esc to pause.'));
+    speed, step, make('p', {}, (KEY ? 'Press ' + KEY.toUpperCase() + ' to pause or go on. ' : '') + 'Esc pauses too.'));
   const more = make('button', { type: 'button', className: 'more', onclick: () => openPanel(panel.hidden) }, 'Settings');
   const openPanel = (open) => {
     panel.hidden = !open;
@@ -603,6 +604,7 @@ const SCRIPT_TEMPLATES = {
   const play = make('button', { type: 'button', className: 'play', onclick: () => (running ? stop() : start()) });
   updates.push(() => {
     play.textContent = running ? 'Pause' : 'Start scrolling';
+    if (KEY) play.title = 'Key: ' + KEY.toUpperCase();
     play.classList.toggle('on', running);
   });
   const x = make('button', { type: 'button', onclick: () => { stop(); host.remove(); } }, '×');
@@ -618,6 +620,17 @@ const SCRIPT_TEMPLATES = {
   }, true);
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape' && running) stop();
+  }, true);
+  window.addEventListener('keydown', (event) => {
+    if (!KEY || !host.isConnected || event.key.toLowerCase() !== KEY.toLowerCase()) return;
+    if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.isComposing) return;
+    const el = event.composedPath()[0];
+    if (el.isContentEditable || el.matches?.('input:not([type="range"]), textarea, select, [role="textbox"]')) return;
+    event.preventDefault();
+    event.stopImmediatePropagation();
+    if (event.repeat) return; // holding the key is one press
+    if (running) stop();
+    else start();
   }, true);
   const open = () => {
     openPanel(false);
@@ -1626,6 +1639,166 @@ const SCRIPT_TEMPLATES = {
     console.error(error);
     toast('Block requests: ' + error.message, { seconds: 10 });
   }
+})();`,
+  },
+
+  copyAnything: {
+    name: "Copy Anything",
+    description:
+      "Select, copy and right-click on websites that forbid it. You get exactly what you selected, without a “Source: …” line added to it.",
+    category: "Cleanup",
+    version: 1,
+    verified: true,
+    runAt: "start",
+    allFrames: true,
+    code: `(function copyAnything() {
+  'use strict';
+
+  // Turn off what a website needs for itself, for example its own right-click menu.
+  const SELECT = true; // select text everywhere
+  const COPY = true;   // copy exactly what you selected, without an added "Source: …"
+  const MENU = true;   // the right-click menu of Chrome
+  const KEYS = true;   // Ctrl+C, Ctrl+A, Ctrl+U, F12 and the like
+  const PASTE = true;  // paste into password and e-mail fields
+
+  const manual = typeof injectorRun !== 'undefined' && injectorRun.manual;
+  // Run in the popup: the text of the page in a window, for when all else fails.
+  const showText = () => {
+    if (window !== window.top) return;
+    const chosen = String(getSelection());
+    const { panel } = Injector.ui;
+    panel({
+      title: 'Text of this page',
+      text: chosen.trim() ? 'This is what you selected.' : 'Select what you need here, or copy it all.',
+      fields: { text: { type: 'textarea', label: 'Text', value: chosen.trim() ? chosen : document.body.innerText } },
+      buttons: {
+        'Copy all': async ({ text }, form) => {
+          await navigator.clipboard.writeText(text);
+          form.say('Copied.');
+        },
+      },
+    });
+  };
+  if (window.__injectorCopy) {
+    if (manual) showText();
+    return;
+  }
+  window.__injectorCopy = true;
+
+  const EDITOR = 'input, textarea, select, [contenteditable]:not([contenteditable="false"]), [role="textbox"]';
+  const elementOf = (event) => event.composedPath().find((node) => node.nodeType === 1);
+  const inEditor = (event) => document.designMode === 'on' || event.composedPath().some((node) => node.nodeType === 1 && node.matches(EDITOR));
+  const selection = () => window.getSelection();
+  const hasSelection = () => Boolean(selection() && !selection().isCollapsed);
+
+  /** The website still hears about it, but cannot forbid it. */
+  const allow = (event) => {
+    Object.defineProperty(event, 'preventDefault', { value: () => {} });
+    Object.defineProperty(event, 'returnValue', { get: () => true, set: () => {} });
+    // "return false" forbids it too. Handlers that do nothing else can go.
+    const name = 'on' + event.type;
+    event.composedPath().forEach((node) => {
+      const code = typeof node[name] === 'function' ? String(node[name]) : '';
+      if (code && code.length < 300 && /(return|=>) *(false|!1)/.test(code)) node[name] = null;
+    });
+  };
+  const listen = (type, run) => window.addEventListener(type, (event) => event.isTrusted && run(event), true);
+
+  // ── Selecting ──
+  if (SELECT) {
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync('* { -webkit-user-select: text !important; user-select: text !important; }' +
+      'button, [role="button"], [role="slider"], [draggable="true"], summary, svg, canvas, video { -webkit-user-select: auto !important; user-select: auto !important; }');
+    const visible = new CSSStyleSheet();
+    visible.replaceSync('::selection { background: Highlight !important; color: HighlightText !important; }');
+    const add = (root, one) => {
+      if (!root.adoptedStyleSheets.includes(one)) root.adoptedStyleSheets = [...root.adoptedStyleSheets, one];
+    };
+    add(document, sheet);
+    const hasText = (el) => [...el.childNodes].some((node) => node.nodeType === 3 && node.data.trim());
+
+    listen('selectstart', (event) => { if (!inEditor(event)) event.stopImmediatePropagation(); });
+    listen('mousedown', (event) => {
+      const el = elementOf(event);
+      if (event.button !== 0 || !el || inEditor(event)) return;
+      event.composedPath().forEach((node) => {
+        // Inside a component, and where the element itself says no.
+        if (node instanceof ShadowRoot) add(node, sheet);
+        if (node.nodeType === 1 && node.style && node.style.getPropertyPriority('user-select')) node.style.setProperty('user-select', 'text', 'important');
+      });
+      // Only on text: sliders, maps and players need their own way of dragging.
+      if (!hasText(el) || el.closest('button, [role="button"], [role="slider"], [draggable="true"]')) return;
+      const colour = getComputedStyle(el, '::selection').backgroundColor;
+      if (/^rgba[(].*, 0[)]$|transparent/.test(colour)) add(el.getRootNode(), visible);
+      allow(event);
+    });
+
+    // Some websites take the selection away again. Clearing it to select something
+    // else is fine, so look once their code has finished.
+    let siteCopied = false;
+    ['removeAllRanges', 'empty'].forEach((name) => {
+      const real = Selection.prototype[name];
+      Selection.prototype[name] = function () {
+        const { anchorNode, anchorOffset, focusNode, focusOffset, isCollapsed } = this;
+        const active = document.activeElement;
+        real.call(this);
+        if (isCollapsed || !anchorNode || active?.matches(EDITOR)) return;
+        queueMicrotask(() => {
+          if (siteCopied || this.rangeCount || !anchorNode.isConnected || !focusNode.isConnected) return;
+          try { this.setBaseAndExtent(anchorNode, anchorOffset, focusNode, focusOffset); } catch {}
+        });
+      };
+    });
+    const command = Document.prototype.execCommand;
+    Document.prototype.execCommand = function (...args) {
+      siteCopied = true;
+      queueMicrotask(() => { siteCopied = false; });
+      return command.apply(this, args);
+    };
+  }
+
+  // ── Copying ──
+  if (COPY) {
+    let bySite = false; // its own Copy button, which should work as it was made
+    const command = Document.prototype.execCommand;
+    Document.prototype.execCommand = function (...args) {
+      const before = bySite;
+      bySite = true;
+      try { return command.apply(this, args); } finally { bySite = before; }
+    };
+    listen('copy', (event) => {
+      // Without selected text it is something of the app itself, such as a shape.
+      if (!bySite && !inEditor(event) && hasSelection()) event.stopImmediatePropagation();
+    });
+  }
+
+  if (MENU) {
+    listen('contextmenu', (event) => {
+      if (!inEditor(event) && !event.composedPath().some((node) => node.localName === 'canvas')) event.stopImmediatePropagation();
+    });
+  }
+
+  if (KEYS) {
+    listen('keydown', (event) => {
+      const key = event.key.toLowerCase();
+      const ctrl = event.ctrlKey || event.metaKey;
+      const tools = key === 'f12' || (ctrl && event.shiftKey && 'ijc'.includes(key));
+      const text = ctrl && !event.shiftKey && !event.altKey && !inEditor(event) && ((key === 'c' && hasSelection()) || key === 'a' || key === 'u');
+      if (tools || text) allow(event);
+    });
+  }
+
+  if (PASTE) {
+    ['paste', 'beforeinput'].forEach((type) => listen(type, (event) => {
+      if (type === 'beforeinput' && event.inputType !== 'insertFromPaste') return;
+      if (elementOf(event)?.matches('input[type="password"], input[type="email"]')) allow(event);
+    }));
+    listen('keydown', (event) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'v' && elementOf(event)?.matches('input[type="password"], input[type="email"]')) allow(event);
+    });
+  }
+
+  if (manual) showText();
 })();`,
   },
 

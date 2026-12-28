@@ -2,7 +2,7 @@
 
 > Make any website behave. A free, open-source Chrome extension that runs scripts on the pages you choose: hide clutter, auto-scroll, or anything you can describe.
 
-![Version](https://img.shields.io/badge/version-2.7.1-ff6b1a?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.8.0-ff6b1a?style=flat-square)
 ![License](https://img.shields.io/badge/license-GPL--3.0-ff6b1a?style=flat-square)
 ![Manifest](https://img.shields.io/badge/manifest-v3-ff6b1a?style=flat-square)
 ![Price](https://img.shields.io/badge/price-free-ff6b1a?style=flat-square)
@@ -18,7 +18,7 @@
 ## Features
 
 - **Your scripts**: run JavaScript automatically on the addresses you choose
-- **13 templates**: hide ads, cookie banners or anything you point at, auto-scroll, read chapter after chapter on one page, block new windows, stop ad scripts from loading, control the speed of any video, ring when a price or text changes, download images, ambient light for YouTube, save Douyin videos, back up and restore local storage, move a login to another browser, send a Telegram message
+- **14 templates**: hide ads, cookie banners or anything you point at, auto-scroll, read chapter after chapter on one page, block new windows, stop ad scripts from loading, copy text where a website forbids it, control the speed of any video, ring when a price or text changes, download images, ambient light for YouTube, save Douyin videos, back up and restore local storage, move a login to another browser, send a Telegram message
 - **Ask AI**: say what you want, point at the part of the page you mean, and copy a complete prompt for ChatGPT, Claude or Gemini. Injector sends nothing itself
 - **Plain CSS works too**: paste CSS in the editor and Injector turns it into a script. Short starters cover a new look, dark colours, a button or a message
 - **Single-page apps**: scripts run again when the address changes without a page load
@@ -69,6 +69,8 @@ The Injector icon will appear on your toolbar — installation complete.
 4. Save, then reload the website
 
 **Hide Elements** opens a window on the page where you choose what to hide, point at things or type CSS selectors. It opens by itself on your first visit. Later, press **Run** in the popup or Alt+Shift+H on the page.
+
+**Auto-Scroll** pauses and goes on again with the key `S`. The letter is at the top of the script.
 
 Updating from 2.1.1? What you saved in the Hide and Scroll tabs becomes scripts by itself.
 
@@ -122,6 +124,10 @@ Under **Advanced** in the editor. Both need **Allow User Scripts**:
 Hiding an ad does not stop it from loading. The template **Block Requests** does: turn on **Allow User Scripts**, add the template, tick “Use every Chrome API” and open the website. It shows which other websites the page loads code from. Tick what you do not want and select **Save and reload**. To change it later, press **Run** in the popup.
 
 The rules only count for that website. They are Chrome’s own network rules (`declarativeNetRequest`), and Injector removes the rules a script made when you switch it off, change it or delete it.
+
+### Copy anything
+
+**Copy Anything** lets you select, copy and right-click on websites that forbid it. Turn on **Allow User Scripts**, so that it starts before the page. If something still refuses, press **Run** in the popup: a window shows the text of the page. It cannot read text inside a picture. If a website needs its own right-click menu, set `MENU` to `false` at the top of the script.
 
 ### Endless reading
 

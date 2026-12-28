@@ -4,8 +4,8 @@
     "code": "07cec594b845538e"
   },
   "autoScroll": {
-    "version": 2,
-    "code": "9a44168e8a0b65f7"
+    "version": 3,
+    "code": "921a5abda6a137ab"
   },
   "endlessReading": {
     "version": 2,
@@ -18,6 +18,10 @@
   "blockRequests": {
     "version": 1,
     "code": "38bc8d4a5cfd91bd"
+  },
+  "copyAnything": {
+    "version": 1,
+    "code": "858a7cd8268e02da"
   },
   "tellMeWhenItChanges": {
     "version": 1,
