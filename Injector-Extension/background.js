@@ -56,7 +56,9 @@ class BackgroundScriptManager {
     });
 
     chrome.storage.onChanged.addListener((changes, area) => {
-      if (area === "local" && (changes.userScripts || changes.settings)) this.syncEarly();
+      if (area !== "local") return;
+      if (changes.userScripts || changes.settings) this.syncEarly();
+      if (changes.userScripts) this.dropRules(changes.userScripts);
     });
 
     this.setupUserScripts();
@@ -220,7 +222,7 @@ class BackgroundScriptManager {
         return { success: true, value: await this.download(script, input || {}) };
       case "chrome":
         this.checkGrant(script, "chrome");
-        return { success: true, value: await this.callChrome(input || {}) };
+        return { success: true, value: await this.callChrome(input || {}, scriptId) };
       default:
         throw new Error("Unknown call");
     }
@@ -252,10 +254,42 @@ class BackgroundScriptManager {
    * the user ticked "every Chrome API". A value, such as runtime.id, is read by
    * calling it without arguments.
    */
-  async callChrome({ path, args = [] }) {
+  async callChrome({ path, args = [] }, scriptId) {
     const { owner, part } = await this.chromePart(path);
     if (typeof part !== "function") return part;
+    const kind = { updateDynamicRules: "dynamic", updateSessionRules: "session" }[path[0] === "declarativeNetRequest" && path[1]];
+    // Noted first: a rule that is not there does no harm, a forgotten one does.
+    if (kind) {
+      await this.updateStorage("scriptRules", (all) => {
+        const mine = (all[scriptId] ??= {});
+        mine[kind] = [...new Set([...(mine[kind] || []), ...(args[0]?.addRules || []).map((rule) => rule.id)])];
+      });
+    }
     return Reflect.apply(part, owner, args);
+  }
+
+  /**
+   * Chrome keeps network rules by itself. Without this, they would stay after
+   * the script that made them was switched off, changed or deleted.
+   */
+  async dropRules({ oldValue = {}, newValue = {} }) {
+    const over = Object.keys(oldValue).filter((id) => {
+      const [was, is] = [oldValue[id], newValue[id]];
+      return !is || (was.enabled !== false && is.enabled === false) || was.code !== is.code || was.pattern !== is.pattern;
+    });
+    if (!over.length) return;
+    try {
+      await this.updateStorage("scriptRules", async (all) => {
+        for (const id of over) {
+          const { dynamic = [], session = [] } = all[id] || {};
+          if (dynamic.length) await chrome.declarativeNetRequest.updateDynamicRules({ removeRuleIds: dynamic });
+          if (session.length) await chrome.declarativeNetRequest.updateSessionRules({ removeRuleIds: session });
+          delete all[id];
+        }
+      });
+    } catch (error) {
+      console.error("Could not remove the network rules of a script:", error);
+    }
   }
 
   /** Injector.chrome.a.onB.addListener(...): one port for each listener. */

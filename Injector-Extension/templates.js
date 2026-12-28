@@ -10,6 +10,8 @@ const SCRIPT_TEMPLATES = {
     category: "Cleanup",
     version: 1,
     verified: true,
+    // Hidden from the first moment, instead of disappearing after the page loaded.
+    runAt: "start",
     code: `(function hideElements() {
   'use strict';
 
@@ -627,6 +629,515 @@ const SCRIPT_TEMPLATES = {
 })();`,
   },
 
+  endlessReading: {
+    name: "Endless Reading",
+    description:
+      "Adds the next chapter or page below the one you are reading, so you never have to click Next. Works well together with Auto-Scroll.",
+    category: "Automation",
+    version: 1,
+    verified: true,
+    code: `(function endlessReading() {
+  'use strict';
+
+  // How it starts. You can also change these on the page; each website remembers them.
+  const START = {
+    on: true,       // add the next page by itself
+    ahead: 2,       // start loading when this many screens are left
+    address: true,  // the address bar follows the chapter you are reading
+  };
+
+  const { panel, toast } = Injector.ui;
+  const manual = typeof injectorRun !== 'undefined' && injectorRun.manual;
+  // Already here. Either Run in the popup, or the address changed without a new page.
+  if (window.__injectorEndless) {
+    window.__injectorEndless(manual);
+    return;
+  }
+
+  // ── Settings ──
+  const STORE = 'injector-endless-reading';
+  const from = JSON.stringify(START); // editing START above wins over what was saved
+  let settings = { ...START, next: null, content: '', told: false };
+  try {
+    const { from: old, settings: saved } = JSON.parse(localStorage.getItem(STORE)) || {};
+    settings = { ...settings, ...saved, ...(old === from ? {} : START) };
+  } catch {}
+  const save = (patch) => {
+    Object.assign(settings, patch);
+    try { localStorage.setItem(STORE, JSON.stringify({ from, settings })); } catch {}
+  };
+
+  // ── A selector that also fits the next page, so without numbers in names ──
+  const steady = (name) => name.length > 1 && !/[0-9]{2}|active|current|loaded|visible|selected|hover/i.test(name);
+  const only = (selector) => document.querySelectorAll(selector).length === 1;
+  const selectorOf = (el) => {
+    let rest = '';
+    for (let at = el; at && at !== document.body; at = at.parentElement) {
+      const tag = CSS.escape(at.localName);
+      const classes = [...at.classList].filter(steady).map((name) => '.' + CSS.escape(name));
+      const names = classes.map((name) => tag + name);
+      if (classes.length > 1) names.push(tag + classes.join(''));
+      if (at.id && steady(at.id)) names.unshift('#' + CSS.escape(at.id));
+      const hit = names.find((name) => only(name + rest));
+      if (hit) return hit + rest;
+      const same = [...(at.parentElement?.children || [])].filter((other) => other.localName === at.localName);
+      rest = ' > ' + tag + (same.length > 1 ? ':nth-of-type(' + (same.indexOf(at) + 1) + ')' : '') + rest;
+    }
+    return 'body' + rest;
+  };
+
+  // ── Which link goes to the next page? ──
+  const CHAPTER = /(chương|chuong|chapter|chap|tập|trang|phần|hồi) *(sau|tiếp|kế)|(sau|tiếp|kế) *(chương|chapter|chap)|next *(chapter|chap|page|episode|ep|part)|older (posts|entries)|下一?[章页頁话話回]|次の?[章ページ話]|다음 *(화|장|페이지)/i;
+  const NEXT = /^[^a-zà-ỹ]*(next|tiếp( theo)?|kế tiếp|sau|trang sau|次へ|다음|siguiente|suivante?|weiter|próxim[oa]|successiv[oa]|след[а-я]*|далее|more)[^a-zà-ỹ]*$/i;
+  const BACK = /(^|[^a-z])(prev|previous|back)([^a-z]|$)|trước|上一|前の|이전/i;
+  const ARROW = /^[>›»→❯]+$/;
+  const words = (el) => (el.textContent || '').replace(/[ \\n\\t\\r]+/g, ' ').trim();
+  const labelOf = (el) => words(el) || el.getAttribute('aria-label') || el.title || '';
+  const plain = (text) => text.replace(/[0-9]+/g, '#').toLowerCase();
+  const bare = (url) => String(url).split('#')[0];
+
+  /** Where a link or a button goes, or '' when that is not another page here. */
+  const targetOf = (el, base) => {
+    const code = (el.getAttribute('onclick') || '').match(/location(?:[.]href)? *= *['"]([^'"]+)/);
+    const given = el.getAttribute('href') || el.getAttribute('data-href') || el.getAttribute('data-url') || (code && code[1]);
+    if (!given || given.startsWith('#')) return '';
+    try {
+      const url = new URL(given, base);
+      return url.origin === location.origin && bare(url) !== bare(base) ? bare(url) : '';
+    } catch {
+      return '';
+    }
+  };
+  /** 1 when the first number that differs goes up, -1 when down, 0 for another kind of address. */
+  const goesOn = (url, base) => {
+    if (plain(url) !== plain(bare(base))) return 0;
+    const now = bare(base).match(/[0-9]+/g) || [];
+    const then = url.match(/[0-9]+/g) || [];
+    const at = now.findIndex((n, i) => n !== then[i]);
+    return at < 0 ? 0 : Math.sign(then[at] - now[at]);
+  };
+  const findNext = (doc, base, seen) => {
+    const links = [...doc.querySelectorAll('a, button, [onclick], [role="button"], link[rel~="next"]')]
+      .filter((el) => !el.closest('[data-injector-endless]'))
+      .map((el) => ({ el, url: targetOf(el, base) }))
+      .filter(({ url }) => url);
+    const fresh = links.filter(({ url }) => !seen.has(url));
+    // The one you pointed at: the same words, or else the same place.
+    if (settings.next) {
+      const { selector, label } = settings.next;
+      // Words like Next are on every page. A title of a chapter is not, so then the place counts.
+      const common = label && (CHAPTER.test(label) || NEXT.test(label) || ARROW.test(label));
+      const fits = fresh.filter(({ el }) => label && plain(labelOf(el)) === label);
+      const placed = doc.querySelector(selector);
+      return (fits.find(({ el }) => el === placed) || fits[0] || (!common && fresh.find(({ el }) => el === placed)))?.url || '';
+    }
+    let best = '';
+    let top = 29;
+    fresh.forEach(({ el, url }) => {
+      const label = labelOf(el);
+      const names = el.className + ' ' + el.id;
+      if (label.length > 60 || BACK.test(label)) return;
+      const way = goesOn(url, base);
+      const sure = CHAPTER.test(label);
+      let score = 0;
+      if (sure) score = 60;
+      else if (/(^| )next( |$)/i.test(el.getAttribute('rel') || '')) score = 50;
+      else if (NEXT.test(label)) score = 40;
+      else if (ARROW.test(label)) score = 20;
+      if (/next/i.test(names) && !BACK.test(names)) score += 15;
+      if (way > 0) score += score ? 30 : 0;
+      if (way < 0 && !sure) score -= 60;
+      // No words at all, but the address is this one with the number after it.
+      if (!score && way >= 0 && isOneMore(url, base)) score = 30;
+      if (score > top) [best, top] = [url, score];
+    });
+    return best;
+  };
+  const isOneMore = (url, base) => {
+    if (!goesOn(url, base)) {
+      // The first page often has no number: /forum and then /forum?page=2 or /forum/page/2.
+      const start = bare(base).replace(/[/]$/, '');
+      return url.startsWith(start) && /^[/]?[?&/](page|paged|pg|p|trang)[=/-]?2[/]?$/i.test(url.slice(start.length));
+    }
+    const now = bare(base).match(/[0-9]+/g) || [];
+    const changed = (url.match(/[0-9]+/g) || []).map((n, i) => n - now[i]).filter(Boolean);
+    return changed.length === 1 && changed[0] === 1;
+  };
+
+  // ── Which part of the page holds the chapter? ──
+  const LAZY = ['data-src', 'data-original', 'data-lazy-src', 'data-lazy', 'data-srcset'];
+  const PICTURE = /^(https?:)?[/][/][^ ]+$|[.](jpe?g|png|webp|gif|avif|svg)([?#]|$)/i;
+  const HOLDER = /^$|^data:|^about:|loading|placeholder|blank|spacer|lazy/i;
+  /** Many sites keep the real address of a picture aside until you scroll to it. */
+  const lateSource = (img) => {
+    const read = (name) => (img.getAttribute(name) || '').trim().split(' ')[0];
+    const known = LAZY.map(read).find((value) => value && !/^(data|about):/i.test(value));
+    if (known || !HOLDER.test(img.getAttribute('src') || '')) return known || '';
+    return img.getAttributeNames().filter((name) => name.startsWith('data-')).map(read).find((value) => PICTURE.test(value)) || '';
+  };
+  const NOT = 'nav, header, footer, aside, script, style, noscript, template, select, button, svg, iframe, [data-injector-endless]';
+  const EXTRA = /(^| )(comments?|comment-?list|comment-?box|sidebar|related[a-z-]*|disqus[a-z_-]*|fb-comments)( |$)/i;
+  const BOX = /^(div|main|section|article|ul|ol|table|tbody|td|tr|center|form|span)$|-/;
+  const findContent = () => {
+    const weights = new Map();
+    const weigh = (el, inLink) => {
+      if (el.matches(NOT) || EXTRA.test((el.getAttribute('class') || '') + ' ' + el.id)) return 0;
+      if (el.localName === 'img') {
+        const { width, height } = el.getBoundingClientRect();
+        return width * height > 1600 ? (width * height) / 800 : lateSource(el) ? 500 : 0;
+      }
+      if (el.checkVisibility && !el.checkVisibility()) return 0;
+      let sum = 0;
+      el.childNodes.forEach((node) => {
+        if (node.nodeType === 3) sum += node.data.trim().length * (inLink ? 0.3 : 1);
+        else if (node.nodeType === 1) sum += weigh(node, inLink || node.localName === 'a');
+      });
+      weights.set(el, sum);
+      return sum;
+    };
+    const total = weigh(document.body, false);
+    if (total < 300) return null;
+    let at = document.body;
+    for (;;) {
+      const heavy = [...at.children].reduce((a, b) => ((weights.get(b) || 0) > (weights.get(a) || 0) ? b : a), at.firstElementChild);
+      if (!heavy || !BOX.test(heavy.localName) || (weights.get(heavy) || 0) < 0.7 * weights.get(at)) break;
+      at = heavy;
+    }
+    return at.localName === 'tr' ? at.parentElement : at;
+  };
+
+  // ── Getting the next page ──
+  const failure = (message) => Object.assign(new Error(message), { plain: true });
+  const load = async (url) => {
+    let reply;
+    try {
+      reply = await fetch(url, { credentials: 'include', signal: AbortSignal.timeout(30000) });
+    } catch {
+      throw failure('No answer from the website.');
+    }
+    if (reply.headers.get('cf-mitigated') || reply.status === 403 || reply.status === 429 || reply.status === 503) {
+      throw failure('The website wants to check your browser first. Open the page yourself this time.');
+    }
+    if (!reply.ok) throw failure('The website answered with error ' + reply.status + '.');
+    if (new URL(reply.url || url).origin !== location.origin) throw failure('The link leads to another website.');
+    const type = reply.headers.get('content-type') || '';
+    if (type && !/html/i.test(type)) throw failure('The link does not lead to a page.');
+    const bytes = await reply.arrayBuffer();
+    // Older sites do not use UTF-8, and only say so inside the page.
+    const start = new TextDecoder('latin1').decode(bytes.slice(0, 2048));
+    const charset = (type.match(/charset=["']?([a-z0-9_-]+)/i) || start.match(/<meta[^>]+charset=["']?([a-z0-9_-]+)/i) || [])[1];
+    let text;
+    try {
+      text = new TextDecoder(charset || document.characterSet).decode(bytes);
+    } catch {
+      text = new TextDecoder().decode(bytes);
+    }
+    return new DOMParser().parseFromString(text, 'text/html');
+  };
+
+  /** The chapter from a loaded page, without its scripts and with full addresses. */
+  const take = (doc, url, selector) => {
+    const root = doc.querySelector(selector);
+    if (!root) throw failure('The next page is built differently.');
+    const own = doc.querySelector('base[href]')?.getAttribute('href');
+    const base = own ? new URL(own, url).href : url;
+    const full = (value) => {
+      try { return new URL(value.trim(), base).href; } catch { return value; }
+    };
+    const fullSet = (value) => value.split(/, +/).map((one) => one.trim().replace(/^[^ ]+/, full)).join(', ');
+    root.querySelectorAll('script, noscript, style, link, iframe, object, embed, template, ins.adsbygoogle').forEach((el) => el.remove());
+    root.querySelectorAll('*').forEach((el) => {
+      if (el.localName === 'img') {
+        const late = lateSource(el);
+        if (late) {
+          el.setAttribute('src', late);
+          el.removeAttribute('srcset');
+          el.style.setProperty('opacity', '1', 'important'); // many sites fade them in themselves
+        }
+        el.removeAttribute('loading');
+        el.decoding = 'async';
+      }
+      if (el.localName === 'source' && el.hasAttribute('data-srcset')) el.setAttribute('srcset', el.getAttribute('data-srcset'));
+      el.getAttributeNames().forEach((name) => {
+        if (name.startsWith('on')) el.removeAttribute(name);
+        else if (name === 'srcset') el.setAttribute(name, fullSet(el.getAttribute(name)));
+        else if (/^(href|src|poster)$/.test(name) && !el.getAttribute(name).startsWith('#')) el.setAttribute(name, full(el.getAttribute(name)));
+      });
+    });
+    const print = printOf(root);
+    if (words(root).length + root.querySelectorAll('img[src]').length * 200 < 200) {
+      throw failure('The website only fills in the next page after you open it.');
+    }
+    return { nodes: [...root.childNodes], print };
+  };
+  const printOf = (root) => words(root).slice(0, 2000) + [...root.querySelectorAll('img')].slice(0, 20).map((img) => lateSource(img) || img.getAttribute('src')).join(' ');
+
+  // ── Our own lines between the chapters, in a shadow root ──
+  const line = (box) => {
+    const tag = { ul: 'li', ol: 'li', tbody: 'tr', table: 'tbody' }[box.localName] || 'div';
+    const host = document.createElement(tag);
+    host.dataset.injectorEndless = '';
+    let inner = host;
+    if (tag === 'tr') {
+      inner = host.appendChild(document.createElement('td'));
+      inner.colSpan = 100;
+    }
+    if (tag !== 'tr') host.style.cssText = 'all:initial;display:block;clear:both;float:none;width:100%;flex:0 0 100%;grid-column:1/-1';
+    const holder = inner.appendChild(document.createElement('div'));
+    const root = holder.attachShadow({ mode: 'open' });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(
+      '.line { box-sizing: border-box; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 14px; margin: 24px 0; padding: 12px 16px; background: #e4e4e1; border: 1.5px solid #0d0d0d; color: #0d0d0d; color-scheme: light; font: 14px/1.45 system-ui, sans-serif; text-align: start; }' +
+      'b { flex: 1 1 200px; overflow-wrap: anywhere; } a, button { padding: 6px 12px; border: 0; background: #d4d4cf; color: #0d0d0d; font: 600 13px system-ui, sans-serif; text-decoration: none; cursor: pointer; }' +
+      'a:hover, button:hover { background: #c5c5c0; } :focus-visible { outline: 2px solid #0d0d0d; outline-offset: 2px; }',
+    );
+    root.adoptedStyleSheets = [sheet];
+    const write = (text, ...actions) => {
+      const row = document.createElement('div');
+      row.className = 'line';
+      const title = document.createElement('b');
+      title.textContent = text;
+      row.append(title, ...actions);
+      root.replaceChildren(row);
+    };
+    return { host, write };
+  };
+  const link = (text, href) => Object.assign(document.createElement('a'), { textContent: text, href });
+  const action = (text, run) => Object.assign(document.createElement('button'), { type: 'button', textContent: text, onclick: run });
+
+  // ── Reading on ──
+  let box = null;      // where chapters are added
+  let selector = '';
+  let parts = [];      // { url, title, start }, the first one is the page itself
+  let nextUrl = '';
+  let tail = null;     // the line at the end: loading, the last page or an error
+  let busy = false;
+  let halted = false;
+  let addedAt = 0;
+  let lastPrint = '';
+  let current = 0;
+  let round = 0;       // goes up when the site opens something else meanwhile
+
+  const look = () => {
+    box = settings.content ? document.querySelector(settings.content) : findContent();
+    selector = box ? settings.content || selectorOf(box) : '';
+    nextUrl = findNext(document, location.href, new Set(parts.map((part) => part.url)));
+  };
+  const reset = () => {
+    round += 1;
+    document.querySelectorAll('[data-injector-endless]').forEach((el) => el.remove());
+    parts = [{ url: bare(location.href), title: document.title, start: null }];
+    tail = null;
+    busy = halted = false;
+    current = 0;
+    look();
+  };
+  const say = (text, ...actions) => {
+    if (!tail?.host.isConnected) {
+      tail = line(box);
+      box.append(tail.host);
+    }
+    tail.write(text, ...actions);
+  };
+
+  const add = async () => {
+    busy = true;
+    const mine = round;
+    // Pictures have a size now, so this is a better moment to look than at the start.
+    if (parts.length === 1) look();
+    const url = nextUrl;
+    if (!box || !url) {
+      busy = false;
+      return;
+    }
+    if (parts.length === 1) lastPrint = printOf(box);
+    say('Loading the next page…');
+    try {
+      const doc = await load(url);
+      if (mine !== round) return;
+      const title = doc.title.trim() || url;
+      const seen = new Set([...parts.map((part) => part.url), url]);
+      const following = findNext(doc, url, seen); // before its parts move to this page
+      const { nodes, print } = take(doc, url, selector);
+      if (print === lastPrint) throw failure('The website sent the same page again.');
+      const start = line(box);
+      start.write(title, link('Open alone', url));
+      tail.host.before(start.host, ...nodes);
+      parts.push({ url, title, start: start.host, images: nodes.flatMap((node) => (node.nodeType !== 1 ? [] : node.localName === 'img' ? [node] : [...node.querySelectorAll('img')])) });
+      lastPrint = print;
+      nextUrl = following;
+      addedAt = performance.now();
+      if (nextUrl) {
+        tail.host.remove();
+        tail = null;
+      } else {
+        say('That was the last page.');
+      }
+    } catch (error) {
+      if (mine !== round) return;
+      if (!error.plain) console.error('[Injector]', error);
+      halted = true;
+      say((error.plain ? '' : 'Could not add the next page. ') + error.message, link('Open the next page', url), action('Try again', () => {
+        halted = false;
+        add();
+      }));
+    } finally {
+      if (mine === round) busy = false;
+    }
+  };
+
+  const follow = () => {
+    let at = 0;
+    parts.forEach((part, index) => {
+      if (part.start && part.start.getBoundingClientRect().top < innerHeight / 2) at = index;
+    });
+    if (at === current) return;
+    current = at;
+    if (!settings.address) return;
+    try {
+      history.replaceState(history.state, '', parts[at].url);
+      // A reload opens this chapter alone, where the old position means nothing.
+      history.scrollRestoration = at ? 'manual' : 'auto';
+      document.title = parts[at].title;
+    } catch {}
+  };
+  const check = () => {
+    if (document.hidden || !box) return;
+    if (!box.isConnected) {
+      if (parts.length === 1) look();
+      return;
+    }
+    follow();
+    if (!settings.on || busy || halted || !nextUrl) return;
+    // Empty pictures have no height yet. Without this wait, one chapter after the other would load.
+    const { images } = parts[parts.length - 1];
+    const waited = performance.now() - addedAt;
+    if (images && (waited < 1000 || (waited < 20000 && !images.every((img) => img.complete)))) return;
+    const end = box.getBoundingClientRect().bottom;
+    if (end > 0 && end - innerHeight < settings.ahead * innerHeight) add();
+  };
+
+  // ── Pointing at something on the page ──
+  const point = (text, accept) => new Promise((done) => {
+    const frame = document.createElement('div');
+    frame.style.cssText = 'all:initial;position:fixed;z-index:2147483645;pointer-events:none;border:3px solid #ff6b1a;background:rgba(255,107,26,.18);display:none';
+    document.documentElement.append(frame);
+    const message = toast(text, { seconds: 600 });
+    let el = null;
+    const under = (event) => event.composedPath().find((node) => node.nodeType === 1);
+    const move = (event) => {
+      el = accept(under(event));
+      frame.style.display = el ? 'block' : 'none';
+      if (!el) return;
+      const { left, top, width, height } = el.getBoundingClientRect();
+      Object.assign(frame.style, { left: left + 'px', top: top + 'px', width: width + 'px', height: height + 'px', boxSizing: 'border-box' });
+    };
+    const finish = (value) => {
+      frame.remove();
+      message.close();
+      ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'auxclick'].forEach((type) => window.removeEventListener(type, hold, true));
+      window.removeEventListener('pointermove', move, true);
+      window.removeEventListener('keydown', key, true);
+      done(value);
+    };
+    // The website must not see this click, or it would follow the link.
+    const hold = (event) => {
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (event.type !== 'click') return;
+      move(event);
+      if (el) finish(el);
+    };
+    const key = (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      finish(null);
+    };
+    ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'auxclick'].forEach((type) => window.addEventListener(type, hold, true));
+    window.addEventListener('pointermove', move, true);
+    window.addEventListener('keydown', key, true);
+  });
+
+  const open = () => {
+    if (parts.length === 1 && !busy) look();
+    const { pathname, search } = new URL(nextUrl || location.href);
+    const problem = !nextUrl && parts.length === 1
+      ? 'No link to a next page found. Point at it, or this is the last one.'
+      : !box ? 'The part with the chapter was not found. Point at it.' : '';
+    const window_ = panel({
+      title: 'Endless reading',
+      text: problem || (nextUrl ? 'Next: ' + decode(pathname + search) : 'You have reached the last page.'),
+      fields: {
+        on: { label: 'Add the next page by itself', value: settings.on },
+        address: { label: 'Address bar follows the chapter', value: settings.address, hint: 'A reload or a bookmark then opens the chapter you are at.' },
+        ahead: { label: 'Start loading, in screens before the end', type: 'number', min: 0, max: 20, value: settings.ahead },
+      },
+      buttons: {
+        Save: ({ on, address, ahead }) => {
+          save({ on, address, ahead: Math.min(20, Math.max(0, ahead ?? START.ahead)), told: true });
+          window_.close();
+          check();
+        },
+        'Point at the next link': async () => {
+          window_.close();
+          const el = await point('Click the link or button to the next page. Esc stops.', (at) => at?.closest('a, button, [onclick], [role="button"]'));
+          if (!el) return open();
+          if (!targetOf(el, location.href)) {
+            open();
+            toast('That button has no address of a page on this website, so it cannot be used.', { seconds: 10 });
+            return;
+          }
+          save({ next: { selector: selectorOf(el), label: plain(labelOf(el)) } });
+          restart();
+        },
+        'Point at the chapter': async () => {
+          window_.close();
+          const el = await point('Click the pictures or the text of the chapter. Esc stops.', (at) => {
+            // From one picture or paragraph to the box around all of them.
+            let up = at;
+            while (up && up !== document.body && (!BOX.test(up.localName) || up.children.length < 2)) up = up.parentElement;
+            return up?.closest('[data-injector-endless]') ? null : up;
+          });
+          if (!el) return open();
+          if (parts.length > 1) {
+            toast('Reload the page first, then point at the chapter.');
+            return;
+          }
+          save({ content: selectorOf(el) });
+          restart();
+        },
+        ...(settings.next || settings.content ? { 'Find both by itself': () => {
+          save({ next: null, content: '' });
+          restart();
+        } } : {}),
+      },
+    });
+  };
+  const decode = (text) => {
+    try { return decodeURI(text); } catch { return text; }
+  };
+  const restart = () => {
+    halted = false;
+    if (parts.length === 1) look();
+    open();
+  };
+
+  window.__injectorEndless = (byHand) => {
+    if (byHand) open();
+    else if (!parts.some((part) => part.url === bare(location.href))) reset();
+  };
+  try { history.scrollRestoration = 'auto'; } catch {}
+  reset();
+  setInterval(check, 400);
+  if (manual) open();
+  else if (settings.on && !settings.told && box && nextUrl) {
+    save({ told: true });
+    toast('The next page will be added at the end of this one.', { button: 'Settings', run: open, seconds: 8 });
+  }
+})();`,
+  },
+
   blockNewWindows: {
     name: "Block New Windows & Tabs",
     description:
@@ -931,6 +1442,144 @@ const SCRIPT_TEMPLATES = {
     root.replaceChildren(box);
     (document.body || document.documentElement).append(host);
     closeLater();
+  }
+})();`,
+  },
+
+  blockRequests: {
+    name: "Block Requests",
+    description:
+      "Stops a website from loading ad and tracking scripts at all. Shows which other websites the page loads code from; tick the ones you don’t want.",
+    category: "Cleanup",
+    version: 1,
+    verified: true,
+    runAt: "start",
+    code: `(async () => {
+  // Never load these, on every website this script runs on. For example
+  // ['ads.example.com', 'example.com/banners/']. You can also choose on the page.
+  const BLOCK = [];
+
+  const { panel, toast } = Injector.ui;
+  const rules = Injector.chrome.declarativeNetRequest;
+  const site = location.hostname.replace(/^www[.]/, '');
+  const KEY = 'site ' + site;
+  const under = (name, domain) => name === domain || name.endsWith('.' + domain);
+
+  // ── From a line of text to a rule for Chrome ──
+  const clean = (line) => {
+    const text = line.trim().replace(/^[a-z]+:[/][/]/i, '').replace(/^([*]?[.]|www[.])/i, '');
+    if (!text) return null;
+    const cut = text.search(/[/?#]/);
+    const path = cut < 0 ? '' : text.slice(cut);
+    let url;
+    try {
+      url = new URL('http://' + (cut < 0 ? text : text.slice(0, cut)));
+    } catch {}
+    // Chrome accepts spaces and the like in a name, but no website has them.
+    if (!url || !/^[a-z0-9._-]+$/.test(url.hostname)) throw new Error('Not an address: ' + line.trim());
+    // A port only counts together with a path: a name alone covers every port.
+    return path && path !== '/' ? url.host + path : url.hostname;
+  };
+  const tidy = (lines) => [...new Set(lines.map(clean).filter(Boolean))];
+  // The same line always gets the same number, so two tabs never add it twice.
+  const idOf = (entry) => {
+    let hash = 5381;
+    for (const ch of site + ' ' + entry) hash = ((hash * 33) ^ ch.codePointAt(0)) >>> 0;
+    return (hash % 2147483646) + 1;
+  };
+  const ruleOf = (entry) => ({
+    id: idOf(entry),
+    action: { type: 'block' },
+    condition: {
+      initiatorDomains: [site], // only what this website asks for
+      ...(/[/?#]/.test(entry) ? { urlFilter: '||' + entry } : { requestDomains: [entry] }),
+    },
+  });
+
+  // ── Settings ──
+  const load = async () => ({ on: true, list: [], ids: [], ...(await Injector.store.get(KEY)) });
+  /** Makes Chrome's rules match the settings. True when some were missing. */
+  const apply = async (state) => {
+    const wanted = state.on ? tidy([...BLOCK, ...state.list]).map(ruleOf) : [];
+    const ids = wanted.map((rule) => rule.id);
+    const there = new Set((await rules.getDynamicRules()).map((rule) => rule.id));
+    const old = state.ids.filter((id) => there.has(id) && !ids.includes(id));
+    const missing = wanted.filter((rule) => !there.has(rule.id));
+    if (old.length || missing.length) await rules.updateDynamicRules({ removeRuleIds: [...old, ...missing.map((rule) => rule.id)], addRules: missing });
+    if (String(ids) !== String(state.ids)) await Injector.store.set(KEY, { ...state, ids });
+    return missing.length > 0;
+  };
+
+  // ── Whose scripts and frames does this page load? ──
+  const seen = () => {
+    const found = new Map();
+    const add = (url, what) => {
+      try {
+        const { protocol, hostname } = new URL(url, location.href);
+        if (!/^https?:$/.test(protocol) || under(hostname, site)) return;
+        found.set(hostname, (found.get(hostname) || new Set()).add(what));
+      } catch {}
+    };
+    performance.getEntriesByType('resource').forEach((entry) => {
+      if (entry.initiatorType === 'script') add(entry.name, 'script');
+      if (entry.initiatorType === 'iframe') add(entry.name, 'frame');
+    });
+    document.querySelectorAll('script[src]').forEach((el) => add(el.src, 'script'));
+    document.querySelectorAll('iframe[src]').forEach((el) => add(el.src, 'frame'));
+    return found;
+  };
+
+  const open = async () => {
+    const state = await load();
+    const found = seen();
+    // Blocked ones stay on the list, so that you can untick them.
+    const hosts = [...new Set([...state.list.filter((entry) => !/[/?#]/.test(entry)), ...found.keys()])].sort();
+    const fields = { on: { label: 'Block on this website', value: state.on } };
+    hosts.forEach((host) => {
+      fields['host ' + host] = { label: host, value: state.list.includes(host), hint: found.has(host) ? 'Loads a ' + [...found.get(host)].join(' and a ') : 'Not on this page now' };
+    });
+    fields.more = {
+      type: 'textarea', label: 'Other addresses, one on each line', placeholder: 'ads.example.com',
+      value: state.list.filter((entry) => !hosts.includes(entry)).join('\\n'),
+    };
+    panel({
+      title: 'Block requests',
+      text: hosts.length
+        ? 'Other websites whose code this page loads. Tick the ones it should not load. If something stops working, untick them again.'
+        : 'This page loads no code from other websites right now.',
+      fields,
+      buttons: {
+        'Save and reload': async (values) => {
+          const list = tidy([...hosts.filter((host) => values['host ' + host]), ...values.more.split('\\n')]);
+          const next = { ...state, on: values.on, list };
+          await apply(next);
+          await Injector.store.set(KEY, { ...(await load()), on: next.on, list });
+          location.reload();
+        },
+      },
+    });
+  };
+
+  try {
+    if (injectorRun.manual) return await open();
+    const first = (await Injector.store.get(KEY)) === undefined;
+    const late = await apply(await load());
+    const ready = new Promise((done) => {
+      if (document.readyState === 'complete') done();
+      else window.addEventListener('load', done, { once: true });
+    });
+    if (first && !BLOCK.length) {
+      // Give adverts a moment to load, so that they are on the list.
+      await Injector.store.set(KEY, { on: true, list: [], ids: [] });
+      await ready;
+      setTimeout(open, 1500);
+    } else if (late) {
+      await ready;
+      toast('Blocking is on. Reload if this page still shows something.', { button: 'Reload', run: () => location.reload() });
+    }
+  } catch (error) {
+    console.error(error);
+    toast('Block requests: ' + error.message, { seconds: 10 });
   }
 })();`,
   },
@@ -1593,6 +2242,331 @@ const SCRIPT_TEMPLATES = {
   root.append(make('div', { className: 'shade' }, box));
   draw();
   document.body.append(host);
+})();`,
+  },
+
+  videoKeys: {
+    name: "Video Speed & Keys",
+    description:
+      "Any speed from 0.1× to 16×, jump 10 seconds, a small window on top and saving a picture, with keys or a bar on the video. Websites keep your speed.",
+    category: "Automation",
+    version: 1,
+    verified: true,
+    runAt: "start",
+    allFrames: true,
+    code: `(function videoKeys() {
+  'use strict';
+
+  // Change the letters here if a website needs one of them. '' switches a key off.
+  const KEYS = {
+    slower: 's',
+    faster: 'd',
+    normal: 'r',   // normal speed, and again for your last speed
+    back: 'z',
+    forward: 'x',
+    window: 'p',   // small window that stays on top
+    picture: 'a',  // save the picture you see now
+  };
+  const STEP = 0.1;     // speed per key press
+  const SECONDS = 10;   // how far to jump
+  const REMEMBER = true; // every website keeps the speed you chose there
+
+  const manual = typeof injectorRun !== 'undefined' && injectorRun.manual;
+  const isTop = window === window.top;
+  if (window.__injectorVideo) {
+    if (manual) window.__injectorVideo();
+    return;
+  }
+
+  // ── Settings, kept by the website the player comes from ──
+  const STORE = 'injector-video';
+  let saved = { speed: 1, last: 1.5, bar: true };
+  try { saved = { ...saved, ...JSON.parse(localStorage.getItem(STORE)) }; } catch {}
+  if (!REMEMBER) saved.speed = 1;
+  const save = (patch) => {
+    Object.assign(saved, patch);
+    try { localStorage.setItem(STORE, JSON.stringify(saved)); } catch {}
+  };
+
+  // ── Finding videos ──
+  const videos = new Map(); // video → when it last loaded, and how often we corrected its speed
+  const big = (video) => {
+    const { width, height } = video.getBoundingClientRect();
+    return width >= 160 && height >= 90;
+  };
+  const area = (video) => {
+    const { left, right, top, bottom } = video.getBoundingClientRect();
+    return Math.max(0, Math.min(right, innerWidth) - Math.max(left, 0)) * Math.max(0, Math.min(bottom, innerHeight) - Math.max(top, 0));
+  };
+  /** The one you are watching: in the small window, else playing, else the largest you can see. */
+  const active = () => {
+    for (const video of videos.keys()) if (!video.isConnected) videos.delete(video);
+    const all = [...videos.keys()];
+    const floating = all.find((video) => video.matches(':picture-in-picture'));
+    if (floating) return floating;
+    const visible = all.filter((video) => big(video) && area(video) > 0);
+    const rank = (video) => area(video) * (video.paused ? 1 : 100);
+    return visible.sort((a, b) => rank(b) - rank(a))[0] || null;
+  };
+  const watch = (video) => {
+    if (videos.has(video)) return;
+    videos.set(video, { loaded: performance.now(), fixes: 0 });
+    ['loadstart', 'loadedmetadata', 'play'].forEach((type) => video.addEventListener(type, () => {
+      const state = videos.get(video);
+      if (!state) return videos.set(video, { loaded: performance.now(), fixes: 0 });
+      if (type !== 'play') state.fixes = 0;
+      state.loaded = performance.now();
+      apply(video);
+    }));
+    video.addEventListener('ratechange', () => changed(video));
+    apply(video);
+    if (!isTop) window.parent.postMessage({ injectorVideo: 'here' }, '*');
+  };
+  // Media events do not reach the document from inside a shadow root, so look there too.
+  let looked = -Infinity;
+  const search = (force) => {
+    if (!force && performance.now() - looked < 2000) return;
+    looked = performance.now();
+    const walk = (root) => {
+      root.querySelectorAll('video').forEach(watch);
+      root.querySelectorAll('*').forEach((el) => el.shadowRoot && walk(el.shadowRoot));
+    };
+    walk(document);
+  };
+  ['loadstart', 'loadedmetadata', 'play', 'playing'].forEach((type) => document.addEventListener(type, (event) => {
+    if (event.target instanceof HTMLVideoElement) watch(event.target);
+  }, true));
+
+  // ── Speed ──
+  const tidy = (speed) => Math.min(16, Math.max(0.1, Math.round(speed * 100) / 100));
+  const same = (a, b) => Math.abs(a - b) < 0.005;
+  const apply = (video) => {
+    if (same(video.playbackRate, saved.speed)) return;
+    // A live stream has nothing to be ahead of, so it only changes when you ask.
+    if (video.duration === Infinity) return;
+    try { video.playbackRate = saved.speed; } catch {}
+  };
+  const changed = (video) => {
+    const state = videos.get(video);
+    if (!state || same(video.playbackRate, saved.speed) || video.duration === Infinity) return draw();
+    // Players set their own speed when a video starts: put yours back. Later on it
+    // was you, in the menu of the website, so that becomes the speed.
+    if (performance.now() - state.loaded < 1500) {
+      if (state.fixes < 5) {
+        state.fixes += 1;
+        apply(video);
+      }
+    } else if (video === active() && video.playbackRate > 0) {
+      save({ speed: tidy(video.playbackRate) });
+    }
+    draw();
+  };
+  const setSpeed = (video, speed) => {
+    const next = tidy(speed);
+    save(same(next, 1) ? { speed: 1 } : { speed: next, last: next });
+    try {
+      video.defaultPlaybackRate = next;
+      video.playbackRate = next;
+    } catch {}
+    show(text(next));
+  };
+  const text = (speed) => speed.toFixed(2).replace(/0$/, '') + '×';
+
+  // ── What the keys and buttons do ──
+  const jump = (video, seconds) => {
+    if (/(^|[.])netflix[.]com$/.test(location.hostname)) return show('Netflix stops when a script jumps. Use the arrow keys.');
+    const { seekable } = video;
+    const end = Number.isFinite(video.duration) ? video.duration : seekable.length ? seekable.end(seekable.length - 1) : 0;
+    video.currentTime = Math.min(Math.max(0, video.currentTime + seconds), end || Infinity);
+    show((seconds < 0 ? '−' : '+') + Math.abs(seconds) + ' s');
+  };
+  const DO = {
+    slower: (video) => setSpeed(video, saved.speed - STEP),
+    faster: (video) => setSpeed(video, saved.speed + STEP),
+    normal: (video) => setSpeed(video, same(saved.speed, 1) ? saved.last : 1),
+    back: (video) => jump(video, -SECONDS),
+    forward: (video) => jump(video, SECONDS),
+    window: async (video) => {
+      if (document.pictureInPictureElement) return document.exitPictureInPicture();
+      video.disablePictureInPicture = false;
+      try {
+        await video.requestPictureInPicture();
+      } catch (error) {
+        show(error.name === 'NotAllowedError' ? 'Click the video once, then try again.' : 'This video cannot go in a small window yet.');
+      }
+    },
+    picture: async (video) => {
+      if (!video.videoWidth) return show('There is no picture yet.');
+      const canvas = Object.assign(document.createElement('canvas'), { width: video.videoWidth, height: video.videoHeight });
+      canvas.getContext('2d').drawImage(video, 0, 0);
+      let blob;
+      try {
+        blob = await new Promise((done) => canvas.toBlob(done, 'image/png'));
+      } catch {
+        return show('The website does not let scripts read this video.');
+      }
+      const at = Math.floor(video.currentTime);
+      const time = [Math.floor(at / 3600), Math.floor(at / 60) % 60, at % 60].map((n) => String(n).padStart(2, '0')).join('-');
+      const name = (document.title || location.hostname).replace(/[ \\\\/:*?"<>|]+/g, ' ').trim().slice(0, 100);
+      const url = URL.createObjectURL(blob);
+      Object.assign(document.createElement('a'), { href: url, download: name + ' ' + time + '.png' }).click();
+      setTimeout(() => URL.revokeObjectURL(url), 10000);
+      show('Picture saved');
+    },
+  };
+  /** Runs it here, or in the frame that has the video. False when there is none. */
+  const frames = new Set();
+  const run = (name) => {
+    let video = active();
+    if (!video && !frames.size) {
+      search();
+      video = active();
+    }
+    if (video) DO[name](video);
+    else if (frames.size) frames.forEach((frame) => frame.postMessage({ injectorVideo: name }, '*'));
+    else return false;
+    return true;
+  };
+  window.addEventListener('message', (event) => {
+    const name = event.data?.injectorVideo;
+    if (typeof name !== 'string') return;
+    if (name === 'here' && event.source && event.source !== window) {
+      frames.add(event.source);
+      if (!isTop) window.parent.postMessage({ injectorVideo: 'here' }, '*');
+    } else if (event.source === window.parent && !isTop && Object.hasOwn(DO, name)) run(name);
+  });
+
+  const typing = (event) => {
+    const el = event.composedPath()[0];
+    return el?.isContentEditable || el?.matches?.('input:not([type="range"], [type="button"], [type="checkbox"], [type="radio"]), textarea, select, [role="textbox"]');
+  };
+  window.addEventListener('keydown', (event) => {
+    if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey || event.isComposing || typing(event)) return;
+    const name = Object.keys(KEYS).find((key) => KEYS[key] && KEYS[key].toLowerCase() === event.key.toLowerCase());
+    if (!name || (event.repeat && /normal|window|picture/.test(name))) return;
+    if (!run(name)) return;
+    // Only when it was for a video; otherwise the key belongs to the website.
+    event.preventDefault();
+    event.stopImmediatePropagation();
+  }, true);
+
+  // ── The bar on the video. A popover, so it also shows in full screen ──
+  let host;
+  let parts;
+  let shownOn = null;
+  let hideTimer = 0;
+  const build = () => {
+    host = document.createElement('div');
+    host.id = 'injector-video-bar';
+    host.popover = 'manual';
+    host.style.cssText = 'all:initial;position:fixed;inset:auto;margin:0;padding:0;border:0;background:none;overflow:visible;display:none;z-index:2147483646';
+    const root = host.attachShadow({ mode: 'open' });
+    const sheet = new CSSStyleSheet();
+    sheet.replaceSync(
+      '.bar { display: flex; width: max-content; background: #e4e4e1; border: 1.5px solid #0d0d0d; font: 600 13px/1 system-ui, sans-serif; color: #0d0d0d; }' +
+      'button { min-width: 32px; height: 32px; padding: 0 9px; border: 0; background: transparent; color: inherit; font: inherit; cursor: pointer; white-space: nowrap; }' +
+      'button:hover { background: #d4d4cf; } .speed { min-width: 58px; background: #ff6b1a; } .speed:hover { background: #ff6b1a; }' +
+      '.note { width: max-content; max-width: 300px; margin-top: 6px; padding: 8px 12px; background: #0d0d0d; color: #fff; font: 600 14px/1.4 system-ui, sans-serif; }' +
+      '[hidden] { display: none; } :focus-visible { outline: 2px solid #0d0d0d; outline-offset: -2px; }',
+    );
+    root.adoptedStyleSheets = [sheet];
+    const button = (label, title, name) => {
+      const el = Object.assign(document.createElement('button'), { type: 'button', textContent: label, title: title + (KEYS[name] ? ' (' + KEYS[name].toUpperCase() + ')' : '') });
+      el.setAttribute('aria-label', title);
+      el.onclick = () => (name ? shownOn && DO[name](shownOn) : hideBar());
+      return el;
+    };
+    const hideBar = () => {
+      save({ bar: false });
+      show('Hidden here. The keys still work; Run in the popup brings it back.');
+    };
+    const speed = button('1.0×', 'Normal speed, or your last speed', 'normal');
+    speed.className = 'speed';
+    const bar = document.createElement('div');
+    bar.className = 'bar';
+    bar.append(
+      button('−', 'Slower', 'slower'), speed, button('+', 'Faster', 'faster'),
+      button('−' + SECONDS + ' s', 'Back', 'back'), button('+' + SECONDS + ' s', 'Forward', 'forward'),
+      button('Window', 'Small window on top', 'window'), button('Picture', 'Save this picture', 'picture'), button('×', 'Hide'),
+    );
+    const note = document.createElement('div');
+    note.className = 'note';
+    note.hidden = true;
+    note.setAttribute('role', 'status');
+    root.append(bar, note);
+    // The player below would take these as a click on the video.
+    ['pointerdown', 'mousedown', 'pointerup', 'mouseup', 'click', 'dblclick', 'touchstart', 'touchend'].forEach((type) => host.addEventListener(type, (event) => event.stopPropagation()));
+    parts = { bar, note, speed };
+  };
+  const draw = () => {
+    if (!parts || !shownOn) return;
+    parts.speed.textContent = text(shownOn.playbackRate);
+    const { left, top } = shownOn.getBoundingClientRect();
+    host.style.left = Math.max(left, 0) + 10 + 'px';
+    host.style.top = Math.max(top, 0) + 10 + 'px';
+  };
+  /** In full screen Chrome only passes clicks to what is inside that element. */
+  const place = () => {
+    let full = document.fullscreenElement;
+    while (full?.shadowRoot?.fullscreenElement) full = full.shadowRoot.fullscreenElement;
+    return !full || /^(video|iframe)$/.test(full.localName) || full.shadowRoot ? document.documentElement : full;
+  };
+  // Pages move their video around while they load.
+  const stay = () => {
+    if (!shownOn) return;
+    draw();
+    requestAnimationFrame(stay);
+  };
+  const hide = () => {
+    clearTimeout(hideTimer);
+    if (!host) return;
+    if (host.matches(':popover-open')) host.hidePopover();
+    host.style.display = 'none';
+    parts.note.hidden = true;
+    shownOn = null;
+  };
+  const show = (message, video = active()) => {
+    if (!video || !document.documentElement) return;
+    if (!host) build();
+    const parent = place();
+    if (host.parentNode !== parent) parent.append(host);
+    if (!shownOn) requestAnimationFrame(stay);
+    shownOn = video;
+    parts.bar.hidden = !saved.bar;
+    if (message) parts.note.textContent = message;
+    parts.note.hidden = !message && parts.note.hidden;
+    host.style.display = 'block';
+    if (!host.matches(':popover-open')) host.showPopover();
+    draw();
+    clearTimeout(hideTimer);
+    hideTimer = setTimeout(hide, message && message.length > 12 ? 4000 : 1800);
+  };
+  // What came last is on top, so it has to open again after full screen.
+  document.addEventListener('fullscreenchange', hide);
+  let moved = 0;
+  document.addEventListener('pointermove', ({ clientX: x, clientY: y }) => {
+    if (!saved.bar || !videos.size || performance.now() - moved < 100) return;
+    moved = performance.now();
+    // Players lay things over the video, so the place counts, not the element.
+    const under = [...videos.keys()].find((video) => {
+      const { left, right, top, bottom } = video.getBoundingClientRect();
+      return x >= left && x <= right && y >= top && y <= bottom && video.isConnected && big(video);
+    });
+    if (under) show('', under);
+  }, { capture: true, passive: true });
+
+  window.__injectorVideo = () => {
+    search(true);
+    save({ bar: true });
+    const list = Object.entries(KEYS).filter(([, key]) => key).map(([name, key]) => key.toUpperCase() + ' ' + ({ normal: 'normal speed', window: 'small window', picture: 'save picture' }[name] || name)).join(', ');
+    if (active()) show(list);
+    else if (isTop) Injector.ui.toast(frames.size ? list : 'No video on this page yet. Start it first.', { seconds: 8 });
+  };
+  const begin = () => search(true);
+  if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', begin);
+  else begin();
+  [1500, 4000, 10000].forEach((wait) => setTimeout(search, wait));
+  if (manual) window.__injectorVideo();
 })();`,
   },
 

@@ -7,9 +7,17 @@
     "version": 2,
     "code": "9a44168e8a0b65f7"
   },
+  "endlessReading": {
+    "version": 1,
+    "code": "7f95842791b0b97e"
+  },
   "blockNewWindows": {
     "version": 2,
     "code": "7014223206bb9a14"
+  },
+  "blockRequests": {
+    "version": 1,
+    "code": "38bc8d4a5cfd91bd"
   },
   "tellMeWhenItChanges": {
     "version": 1,
@@ -18,6 +26,10 @@
   "downloadAllImages": {
     "version": 1,
     "code": "c2e834db9a7b2c06"
+  },
+  "videoKeys": {
+    "version": 1,
+    "code": "75292ca1ed4123e3"
   },
   "youtubeAmbientLight": {
     "version": 1,

@@ -2,7 +2,7 @@
 
 > Make any website behave. A free, open-source Chrome extension that runs scripts on the pages you choose: hide clutter, auto-scroll, or anything you can describe.
 
-![Version](https://img.shields.io/badge/version-2.6.1-ff6b1a?style=flat-square)
+![Version](https://img.shields.io/badge/version-2.7.0-ff6b1a?style=flat-square)
 ![License](https://img.shields.io/badge/license-GPL--3.0-ff6b1a?style=flat-square)
 ![Manifest](https://img.shields.io/badge/manifest-v3-ff6b1a?style=flat-square)
 ![Price](https://img.shields.io/badge/price-free-ff6b1a?style=flat-square)
@@ -18,7 +18,7 @@
 ## Features
 
 - **Your scripts**: run JavaScript automatically on the addresses you choose
-- **10 templates**: hide ads, cookie banners or anything you point at, auto-scroll, block new windows, ring when a price or text changes, download images, ambient light for YouTube, save Douyin videos, back up and restore local storage, move a login to another browser, send a Telegram message
+- **13 templates**: hide ads, cookie banners or anything you point at, auto-scroll, read chapter after chapter on one page, block new windows, stop ad scripts from loading, control the speed of any video, ring when a price or text changes, download images, ambient light for YouTube, save Douyin videos, back up and restore local storage, move a login to another browser, send a Telegram message
 - **Ask AI**: say what you want, point at the part of the page you mean, and copy a complete prompt for ChatGPT, Claude or Gemini. Injector sends nothing itself
 - **Plain CSS works too**: paste CSS in the editor and Injector turns it into a script. Short starters cover a new look, dark colours, a button or a message
 - **Single-page apps**: scripts run again when the address changes without a page load
@@ -115,7 +115,23 @@ Under **Advanced** in the editor. Both need **Allow User Scripts**:
 - **Starts: Before the page’s own scripts** runs before the website can do anything. `document.body` does not exist yet
 - **Also run inside frames** covers embedded players and ads. In a frame of another website, the address must cover the whole site, such as `*.example.com`
 
-**Block New Windows & Tabs** uses both.
+**Block New Windows & Tabs** uses both. So does **Video Speed & Keys**. **Hide Elements** and **Block Requests** start early too.
+
+### Block requests
+
+Hiding an ad does not stop it from loading. The template **Block Requests** does: turn on **Allow User Scripts**, add the template, tick “Use every Chrome API” and open the website. It shows which other websites the page loads code from. Tick what you do not want and select **Save and reload**. To change it later, press **Run** in the popup.
+
+The rules only count for that website. They are Chrome’s own network rules (`declarativeNetRequest`), and Injector removes the rules a script made when you switch it off, change it or delete it.
+
+### Endless reading
+
+**Endless Reading** adds the next chapter or page below the one you are reading. Limit it to the pages you read, for example `*example.com/*/chapter-*`. If it does not find the next link or the chapter by itself, press **Run** in the popup and point at it.
+
+It loads the page without running its scripts. So it cannot add chapters that a website only fills in with its own code, or that wait behind a check of your browser; it then shows a link to the next page. A chapter added this way may not count as read in your account there.
+
+### Video speed and keys
+
+**Video Speed & Keys** works on ordinary web videos, also in embedded players when the address of the script covers those too, such as `*`. `S` slower, `D` faster, `R` normal speed or your last one, `Z` and `X` 10 seconds back and forward, `P` small window, `A` save the picture. The letters are at the top of the script. Needs **Allow User Scripts** for embedded players.
 
 ### URL Pattern
 
