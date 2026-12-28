@@ -634,7 +634,7 @@ const SCRIPT_TEMPLATES = {
     description:
       "Adds the next chapter or page below the one you are reading, so you never have to click Next. Works well together with Auto-Scroll.",
     category: "Automation",
-    version: 1,
+    version: 2,
     verified: true,
     code: `(function endlessReading() {
   'use strict';
@@ -846,6 +846,7 @@ const SCRIPT_TEMPLATES = {
     };
     const fullSet = (value) => value.split(/, +/).map((one) => one.trim().replace(/^[^ ]+/, full)).join(', ');
     root.querySelectorAll('script, noscript, style, link, iframe, object, embed, template, ins.adsbygoogle').forEach((el) => el.remove());
+    settle([...root.querySelectorAll('img')].filter(lateSource), root, learned);
     root.querySelectorAll('*').forEach((el) => {
       if (el.localName === 'img') {
         const late = lateSource(el);
@@ -869,6 +870,43 @@ const SCRIPT_TEMPLATES = {
       throw failure('The website only fills in the next page after you open it.');
     }
     return { nodes: [...root.childNodes], print };
+  };
+  // ── Pictures that still wait look different: small, faded or with a frame ──
+  // The website changes their class names once they are there. Its code does not
+  // run for an added chapter, so the same changes are made here.
+  const up = (img, root) => {
+    const chain = [];
+    for (let el = img; el && el !== root; el = el.parentElement) chain.push(el);
+    return chain;
+  };
+  const middle = (numbers) => numbers.sort((a, b) => a - b)[numbers.length >> 1] || 0;
+  const learn = (root) => {
+    const ready = [...root.querySelectorAll('img')].filter((img) => img.complete && img.naturalWidth > 100 && !img.closest('[data-injector-endless]') && img.width > 0);
+    const width = middle(ready.map((img) => img.width));
+    const main = ready.filter((img) => img.width >= width / 2);
+    return { chains: main.map((img) => up(img, root).map((el) => [...el.classList])), width, margin: main[0] ? getComputedStyle(main[0]).margin : '' };
+  };
+  const settle = (images, root, { chains }) => {
+    if (!chains.length || !images.length) return;
+    const fresh = images.map((img) => up(img, root));
+    chains[0].forEach((_, level) => {
+      const done = chains.map((chain) => chain[level] || []);
+      const elements = fresh.map((chain) => chain[level]).filter(Boolean);
+      if (!elements.length) return;
+      const waiting = elements.map((el) => [...el.classList]);
+      const shared = (lists, others) => lists[0].filter((name) => lists.every((list) => list.includes(name)) && !others.some((list) => list.includes(name)));
+      const gone = shared(waiting, done);
+      const added = shared(done, waiting);
+      elements.forEach((el) => {
+        el.classList.remove(...gone);
+        el.classList.add(...added);
+      });
+    });
+  };
+  /** Still much smaller than the first chapter: then give it its own size. */
+  const grow = (img, { width, margin }) => {
+    if (!img.width || img.width >= Math.min(width, img.naturalWidth) / 2) return;
+    Object.entries({ width: 'auto', height: 'auto', 'min-width': '0', 'max-width': '100%', 'max-height': 'none', margin }).forEach(([name, value]) => img.style.setProperty(name, value, 'important'));
   };
   const printOf = (root) => words(root).slice(0, 2000) + [...root.querySelectorAll('img')].slice(0, 20).map((img) => lateSource(img) || img.getAttribute('src')).join(' ');
 
@@ -916,6 +954,7 @@ const SCRIPT_TEMPLATES = {
   let addedAt = 0;
   let lastPrint = '';
   let current = 0;
+  let learned = { chains: [], width: 0, margin: '' }; // how finished pictures look here
   let round = 0;       // goes up when the site opens something else meanwhile
 
   const look = () => {
@@ -950,7 +989,10 @@ const SCRIPT_TEMPLATES = {
       busy = false;
       return;
     }
-    if (parts.length === 1) lastPrint = printOf(box);
+    if (parts.length === 1) {
+      lastPrint = printOf(box);
+      learned = learn(box);
+    }
     say('Loading the next page…');
     try {
       const doc = await load(url);
@@ -962,8 +1004,11 @@ const SCRIPT_TEMPLATES = {
       if (print === lastPrint) throw failure('The website sent the same page again.');
       const start = line(box);
       start.write(title, link('Open alone', url));
+      const images = nodes.flatMap((node) => (node.nodeType !== 1 ? [] : node.localName === 'img' ? [node] : [...node.querySelectorAll('img')]));
+      const sample = learned;
+      if (sample.width) images.filter(lateSource).forEach((img) => img.addEventListener('load', () => grow(img, sample)));
       tail.host.before(start.host, ...nodes);
-      parts.push({ url, title, start: start.host, images: nodes.flatMap((node) => (node.nodeType !== 1 ? [] : node.localName === 'img' ? [node] : [...node.querySelectorAll('img')])) });
+      parts.push({ url, title, start: start.host, images });
       lastPrint = print;
       nextUrl = following;
       addedAt = performance.now();
