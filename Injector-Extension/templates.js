@@ -3907,6 +3907,109 @@ const SCRIPT_TEMPLATES = {
 })();`,
   },
 
+  clearThisSite: {
+    name: "Clear This Site",
+    description:
+      "Clears the cache, cookies and stored data of the website you are on, and of no other. Fixes pages that look old, hang or do not let you sign in.",
+    category: "Site data",
+    version: 1,
+    verified: true,
+    code: `// Leave "Run automatically" off. Open the website, then press Run in the
+// Injector popup. Other websites, saved passwords and history stay.
+(async () => {
+  // Other addresses to clear together with this one, for example
+  // ['https://accounts.example.com'] when you sign in on another address.
+  const ALSO = [];
+
+  if (!injectorRun.manual) return;
+
+  const { panel, toast } = Injector.ui;
+  if (!/^https?:$/.test(location.protocol)) return toast('This only works on websites.');
+
+  // Chrome would clear your normal windows instead of the private one.
+  const tabs = await Injector.chrome.tabs.query({});
+  if (tabs.find((tab) => tab.id === injectorRun.tabId)?.incognito) return toast('A private window forgets everything by itself. Close all private windows, then open a new one.', { seconds: 10 });
+
+  const originOf = (address) => {
+    try {
+      const url = new URL(address, location.href);
+      return /^https?:$/.test(url.protocol) ? url.origin : '';
+    } catch {
+      return '';
+    }
+  };
+  const others = tabs.filter((tab) => tab.id !== injectorRun.tabId && originOf(tab.url || '') === location.origin).length;
+
+  // Websites often keep their pictures and code on other addresses.
+  const filesFrom = () => performance.getEntriesByType('resource').map((entry) => originOf(entry.name)).filter(Boolean);
+
+  // ── The page's own boxes. Settings of Injector scripts stay ──
+  const isOurs = (key) => /^_*injector/i.test(key);
+  const boxes = () => ['localStorage', 'sessionStorage'].flatMap((name) => {
+    try {
+      return [window[name]];
+    } catch {
+      return []; // blocked by the browser's settings
+    }
+  });
+  const readOurs = (box) => Object.keys(box).filter(isOurs).map((key) => [key, box.getItem(key)]);
+  const emptyBox = (box, ours) => {
+    Object.keys(box).filter((key) => !isOurs(key)).forEach((key) => box.removeItem(key));
+    ours.forEach(([key, value]) => box.setItem(key, value));
+  };
+
+  // Many pages save once more while they close, which would bring it all back.
+  // This page is about to go, so it may no longer write.
+  const holdStill = () => Injector.chrome.userScripts.execute({
+    target: { tabId: injectorRun.tabId },
+    world: 'MAIN',
+    injectImmediately: true,
+    js: [{ code: \`(() => {
+      Storage.prototype.setItem = () => {};
+      for (const name of ['localStorage', 'sessionStorage']) {
+        const none = { getItem: () => null, setItem() {}, removeItem() {}, clear() {}, key: () => null };
+        try { Object.defineProperty(window, name, { configurable: true, get: () => none }); } catch {}
+      }
+      try { Object.defineProperty(document, 'cookie', { configurable: true, get: () => '', set() {} }); } catch {}
+    })()\` }],
+  });
+
+  const clear = async ({ files, cookies, data }, win) => {
+    if (!files && !cookies && !data) throw new Error('Tick at least one.');
+    win.say('Clearing…');
+    const site = [...new Set([location.origin, ...ALSO.map(originOf).filter(Boolean)])];
+    const kept = boxes().map((box) => [box, readOurs(box)]);
+
+    if (files) await Injector.chrome.browsingData.remove({ origins: [...new Set([...site, ...filesFrom()])] }, { cache: true });
+    if (cookies || data) {
+      await holdStill();
+      try {
+        await Injector.chrome.browsingData.remove({ origins: site }, {
+          ...(cookies && { cookies: true }),
+          ...(data && { localStorage: true, indexedDB: true, cacheStorage: true, serviceWorkers: true, fileSystems: true }),
+        });
+      } finally {
+        if (data) kept.forEach(([box, ours]) => emptyBox(box, ours));
+      }
+    }
+    // A normal reload can still use files this tab has in memory.
+    await Injector.chrome.tabs.reload(injectorRun.tabId, { bypassCache: Boolean(files) });
+  };
+
+  const win = panel({
+    title: 'Clear this site',
+    text: 'Only ' + location.host + '. Other websites, saved passwords and history stay.' +
+      (others ? '\\nIt is open in ' + (others === 1 ? 'another tab too. Close it first, or it' : others + ' other tabs too. Close them first, or they') + ' may put things back.' : ''),
+    fields: {
+      files: { label: 'Saved files (cache)', value: true, hint: 'Helps when a website looks old or broken. You stay signed in.' },
+      cookies: { label: 'Cookies', value: true, hint: 'Signs you out, also on other addresses of the same website.' },
+      data: { label: 'Stored data', value: true, hint: 'Settings, drafts and offline pages. May sign you out too.' },
+    },
+    buttons: { 'Clear and reload': (values) => clear(values, win) },
+  });
+})();`,
+  },
+
   moveLogin: {
     name: "Move a Login",
     description:
