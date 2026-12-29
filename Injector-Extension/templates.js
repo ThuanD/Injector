@@ -1201,7 +1201,7 @@ const SCRIPT_TEMPLATES = {
     description:
       "Stops pages from opening new tabs and windows. Links open in the current tab. Pop-ups to other sites are blocked, with a notice where you can open or allow them. Turn on “Allow User Scripts” in Settings, or some pop-ups still get through.",
     category: "Cleanup",
-    version: 2,
+    version: 3,
     // Ads keep the real window.open for later, and many sit in a frame.
     runAt: "start",
     allFrames: true,
@@ -1221,7 +1221,6 @@ const SCRIPT_TEMPLATES = {
   try { JSON.parse(localStorage.getItem(STORE) || '[]').forEach((host) => allowed.add(host)); } catch (e) {}
 
   const nativeOpen = window.open.bind(window);
-  const nativeSubmit = HTMLFormElement.prototype.submit;
   const parse = (url, base) => { try { return new URL(String(url), base || document.baseURI); } catch (e) { return null; } };
   const isAllowed = (url) => Boolean(url) && allowed.has(url.host || location.host);
   const inFrame = window !== window.top;
@@ -1242,6 +1241,7 @@ const SCRIPT_TEMPLATES = {
       if (clicked()) location.href = url.href;
     } else if (!sameSite(url)) notice(url);
     else if (url.href.split('#')[0] === location.href.split('#')[0]) return; // a pop-under opens the page itself again
+    else if (url.pathname === location.pathname) notice(url); // or itself with the ad's address added
     else if (clicked()) location.href = url.href;
     else notice(url);
   };
@@ -1277,7 +1277,9 @@ const SCRIPT_TEMPLATES = {
   // ── window.open, here and in frames of the same site ──
   const lock = (w) => {
     try {
-      if (!w || w.__injectorOpenLocked) return;
+      if (!w) return;
+      if (w !== window && !w.__injectorBlockNewWindows) watch(w);
+      if (w.__injectorOpenLocked) return;
       const original = w.open;
       const open = function (url, name, ...rest) {
         const raw = url === undefined || url === null ? '' : String(url);
@@ -1296,23 +1298,80 @@ const SCRIPT_TEMPLATES = {
       w.Document.prototype.open = function (...args) {
         return args.length > 2 ? open(...args) : write.apply(this, args);
       };
+      lockElements(w);
     } catch (e) {} // a frame of another site
   };
+  // Every frame has its own copy of these, and works on links of the page too.
+  const lockElements = (w) => {
+    const forms = w.HTMLFormElement.prototype;
+    const { submit, requestSubmit } = forms;
+    forms.submit = function () {
+      if (!formHandled(this)) submit.call(this);
+    };
+    forms.requestSubmit = function (...args) {
+      if (!formHandled(this, args[0])) requestSubmit.apply(this, args);
+    };
+    const { click } = w.HTMLElement.prototype;
+    w.HTMLElement.prototype.click = function () {
+      if (!handled(this)) click.call(this);
+    };
+    const { dispatchEvent } = w.EventTarget.prototype;
+    w.EventTarget.prototype.dispatchEvent = function (event) {
+      if (event?.type === 'click' && 'button' in event && handled(this, event)) return false;
+      return dispatchEvent.call(this, event);
+    };
+    // A click inside a closed shadow root does not say which link it was on.
+    const { attachShadow } = w.Element.prototype;
+    w.Element.prototype.attachShadow = function (options) {
+      const shadow = attachShadow.call(this, options);
+      if (shadow.mode === 'closed') CLICKS.forEach((type) => shadow.addEventListener(type, onClick, true));
+      return shadow;
+    };
+    // An empty frame has a fresh window.open, which ads like to borrow.
+    const frame = Object.getOwnPropertyDescriptor(w.HTMLIFrameElement.prototype, 'contentWindow');
+    Object.defineProperty(w.HTMLIFrameElement.prototype, 'contentWindow', {
+      ...frame,
+      get() {
+        const inner = frame.get.call(this);
+        lock(inner);
+        return inner;
+      },
+    });
+  };
+  const CLICKS = ['pointerdown', 'mousedown', 'click'];
+  const onLoad = (event) => {
+    if (event.target?.localName === 'iframe') lock(event.target.contentWindow);
+  };
+  // Adding the same listener twice does nothing, and a frame that writes its page loses them.
+  const watch = (w) => {
+    CLICKS.forEach((type) => w.addEventListener(type, onClick, true));
+    w.addEventListener('submit', onSubmit, true);
+    w.document.addEventListener('load', onLoad, true);
+    lockFrames(w.document);
+  };
+  const lockFrames = (root) => root.querySelectorAll('iframe').forEach(lockFrame);
+  const lockFrame = (el) => {
+    calm(el);
+    lock(el.contentWindow);
+  };
+  // No script can run inside a frame without an address of its own, so Chrome
+  // has to keep it from opening windows.
+  const calm = (el) => {
+    const written = el.hasAttribute('srcdoc');
+    const src = el.getAttribute('src') || '';
+    const rules = el.getAttribute('sandbox');
+    if (rules === null) {
+      if (written || !/^\\s*data:/i.test(src)) return;
+      el.setAttribute('sandbox', 'allow-scripts allow-forms allow-modals allow-downloads allow-pointer-lock allow-presentation');
+    } else {
+      if (!/allow-popups/i.test(rules) || /allow-same-origin/i.test(rules) || !(written || /^\\s*(data|blob):/i.test(src))) return;
+      el.setAttribute('sandbox', rules.replace(/allow-popups[a-z-]*/gi, ' ').trim());
+    }
+    // The rules count from the next load, so put it in again.
+    el.replaceWith(el);
+  };
   lock(window);
-  // An empty frame has a fresh window.open, which ads like to borrow.
-  const frame = Object.getOwnPropertyDescriptor(HTMLIFrameElement.prototype, 'contentWindow');
-  Object.defineProperty(HTMLIFrameElement.prototype, 'contentWindow', {
-    ...frame,
-    get() {
-      const w = frame.get.call(this);
-      lock(w);
-      return w;
-    },
-  });
-  const lockFrames = (root) => root.querySelectorAll('iframe').forEach((el) => el.contentWindow);
-  document.addEventListener('load', (event) => {
-    if (event.target instanceof HTMLIFrameElement) lock(frame.get.call(event.target));
-  }, true);
+  document.addEventListener('load', onLoad, true);
 
   // ── The tab itself ──
   // A pop-under opens your page in a new tab and turns this one into the ad. So
@@ -1327,14 +1386,14 @@ const SCRIPT_TEMPLATES = {
 
   // ── Links and forms ──
   const LINKS = 'a, area';
-  const baseTarget = () => document.querySelector('base[target]')?.getAttribute('target');
-  const opensNew = (el, own) => isNew(own || el.getAttribute('target') || baseTarget());
+  const baseTarget = (el) => el.ownerDocument.querySelector('base[target]')?.getAttribute('target');
+  const opensNew = (el, own) => isNew(own || el.getAttribute('target') || baseTarget(el));
   const keepHere = (el) => {
     if (el.getAttribute('target') !== '_self') el.setAttribute('target', '_self');
   };
   const linkAddress = (link) => {
     const raw = link.getAttribute('href') ?? link.getAttribute('xlink:href');
-    return raw === null ? null : parse(raw);
+    return raw === null ? null : parse(raw, link.baseURI);
   };
 
   // Your own click: the link opens in this tab. Ctrl+click and middle click
@@ -1353,7 +1412,7 @@ const SCRIPT_TEMPLATES = {
     const asked = event.ctrlKey || event.metaKey || event.shiftKey;
     // In a frame there is no "this tab" to open another site in.
     if (target && !asked && /^https?:$/.test(target.protocol) && !sameSite(target) && !isAllowed(target)
-      && (isTrap(current) || (inFrame && opensNew(current)))) {
+      && (isTrap(current) || ((inFrame || current.ownerDocument !== document) && opensNew(current)))) {
       if (event.type === 'click') {
         event.preventDefault();
         event.stopImmediatePropagation();
@@ -1364,27 +1423,33 @@ const SCRIPT_TEMPLATES = {
     }
     if (current && opensNew(current)) keepHere(current);
   };
-  ['pointerdown', 'mousedown', 'click'].forEach((type) => window.addEventListener(type, onClick, true));
+  CLICKS.forEach((type) => window.addEventListener(type, onClick, true));
 
-  window.addEventListener('submit', (event) => {
+  const onSubmit = (event) => {
     const form = event.composedPath()[0];
     const button = event.submitter;
     if (button?.hasAttribute('formtarget') && opensNew(form, button.getAttribute('formtarget'))) button.setAttribute('formtarget', '_self');
     if (opensNew(form)) keepHere(form);
-  }, true);
-  HTMLFormElement.prototype.submit = function () {
-    if (!opensNew(this)) return nativeSubmit.call(this);
-    const target = parse(this.getAttribute('action') || location.href);
-    if (isAllowed(target)) return nativeSubmit.call(this);
-    if (target && !sameSite(target)) return notice(target, String(this.method).toLowerCase() === 'post');
-    if (!clicked()) return undefined;
-    keepHere(this);
-    return nativeSubmit.call(this);
+  };
+  window.addEventListener('submit', onSubmit, true);
+
+  // A form sent by a script. True when it may not go on.
+  const formHandled = (form, button) => {
+    if (!opensNew(form, button?.getAttribute('formtarget'))) return false;
+    const target = parse(button?.getAttribute('formaction') || form.getAttribute('action') || location.href, form.baseURI);
+    if (isAllowed(target)) return false;
+    if (target && !sameSite(target)) {
+      notice(target, String(form.method).toLowerCase() === 'post');
+      return true;
+    }
+    if (!clicked()) return true;
+    keepHere(form);
+    return false;
   };
 
   // A click made by a script counts as a pop-up. True when it was handled here.
   const handled = (el, event) => {
-    const link = el instanceof Element ? el.closest(LINKS) : null;
+    const link = el?.nodeType === 1 ? el.closest(LINKS) : null;
     if (!link || link.hasAttribute('download')) return false;
     const forced = event && (event.ctrlKey || event.metaKey || event.shiftKey || event.button === 1);
     if (!forced && !opensNew(link)) return false;
@@ -1397,29 +1462,21 @@ const SCRIPT_TEMPLATES = {
     instead(target);
     return true;
   };
-  const nativeClick = HTMLElement.prototype.click;
-  HTMLElement.prototype.click = function () {
-    if (!handled(this)) nativeClick.call(this);
-  };
-  const nativeDispatch = EventTarget.prototype.dispatchEvent;
-  EventTarget.prototype.dispatchEvent = function (event) {
-    if (event instanceof MouseEvent && event.type === 'click' && handled(this, event)) return false;
-    return nativeDispatch.call(this, event);
-  };
 
   // New frames, and a target that is put back while you click.
   new MutationObserver((changes) => {
     changes.forEach((change) => {
       if (change.type === 'attributes') {
-        if (change.target === current && opensNew(current)) keepHere(current);
+        if (change.target.localName === 'iframe') calm(change.target);
+        else if (change.target === current && opensNew(current)) keepHere(current);
         return;
       }
       change.addedNodes.forEach((node) => {
-        if (node instanceof HTMLIFrameElement) lock(frame.get.call(node));
-        else if (node instanceof Element) lockFrames(node);
+        if (node.localName === 'iframe') lockFrame(node);
+        else if (node.nodeType === 1) lockFrames(node);
       });
     });
-  }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['target'] });
+  }).observe(document, { subtree: true, childList: true, attributes: true, attributeFilter: ['target', 'src', 'srcdoc', 'sandbox'] });
   lockFrames(document);
 
   // ── A small notice, with a way through ──
