@@ -1196,6 +1196,280 @@ const SCRIPT_TEMPLATES = {
 })();`,
   },
 
+  translateSideBySide: {
+    name: "Translate Side by Side",
+    description:
+      "Puts a translation under every paragraph, so you can read both. Chrome translates on your own computer, and the text is sent nowhere. Needs Chrome 138 or newer.",
+    category: "Automation",
+    version: 1,
+    verified: true,
+    code: `(function translateSideBySide() {
+  'use strict';
+
+  // The language you read, for example 'vi', 'en' or 'ja'. Empty: the language of your browser.
+  const MY_LANGUAGE = '';
+
+  // Injector runs scripts again when an app changes page; set up only once.
+  const manual = typeof injectorRun !== 'undefined' && injectorRun.manual;
+  if (window.__injectorTranslate) {
+    if (manual) window.__injectorTranslate();
+    return;
+  }
+  const { panel, toast } = Injector.ui;
+
+  // The languages Chrome can translate. zh is simplified, zh-Hant traditional Chinese.
+  const LANGUAGES = 'ar bg bn cs da de el en es fi fr he hi hr hu id it ja kn ko lt mr nl no pl pt ro ru sk sl sv ta te th tr uk vi zh zh-Hant'.split(' ');
+  const nameOf = (() => {
+    const names = new Intl.DisplayNames(['en'], { type: 'language' });
+    return (code) => names.of(code);
+  })();
+  const known = (tag) => {
+    const text = String(tag || '');
+    if (/^zh\\b.*(hant|tw|hk|mo)/i.test(text)) return 'zh-Hant';
+    const base = text.toLowerCase().split(/[-_]/)[0];
+    return LANGUAGES.includes(base) ? base : base === 'nb' || base === 'nn' ? 'no' : '';
+  };
+
+  const STORE = 'injector-translate';
+  let settings = { from: 'auto', to: known(MY_LANGUAGE) || known(navigator.language) || 'en', always: false };
+  try { settings = { ...settings, ...JSON.parse(localStorage.getItem(STORE)) }; } catch (e) {}
+
+  // ── Which language is this? ──
+  const byLetters = (text) => {
+    const count = (letters) => (text.match(letters) || []).length;
+    const enough = Math.max(1, count(/\\p{L}/gu) * 0.2);
+    if (count(/[\\u3040-\\u30ff]/g) >= enough) return 'ja';
+    if (count(/[\\uac00-\\ud7af]/g) >= enough) return 'ko';
+    if (count(/\\p{Script=Han}/gu) >= enough) return 'zh';
+    if (count(/\\p{Script=Thai}/gu) >= enough) return 'th';
+    if (count(/[ăđơưạảấầẩẫậắằẳẵặẹẻẽếềểễệỉịọỏốồổỗộớờởỡợụủứừửữựỳỵỷỹ]/gi) >= Math.max(1, count(/\\p{L}/gu) * 0.06)) return 'vi';
+    return '';
+  };
+  const guess = async (text) => {
+    try {
+      if ('LanguageDetector' in self && (await LanguageDetector.availability()) !== 'unavailable') {
+        const detector = await LanguageDetector.create();
+        const [best] = await detector.detect(text);
+        detector.destroy?.();
+        if (best?.confidence > 0.5 && known(best.detectedLanguage)) return known(best.detectedLanguage);
+      }
+    } catch (e) {} // not on this computer
+    return byLetters(text) || known(document.documentElement.lang) || 'en';
+  };
+
+  // ── Finding the text: one piece for each paragraph or line ──
+  const MARK = 'injector-translation';
+  const SKIP = 'script, style, noscript, template, textarea, select, button, input, pre, svg, math, canvas, iframe, object, video, audio, nav, [role="navigation"], [role="button"], [contenteditable=""], [contenteditable="true"], .notranslate, [translate="no"], [aria-hidden="true"], [id^="injector-"]';
+  const BREAKS = 'br, p, div, li, table, section, article';
+  let seen = new WeakSet();
+  let waiting = [];
+  const textOf = (nodes) => nodes.map((node) => node.data).join('').replace(/\\s+/g, ' ').trim();
+  const worth = (nodes, text) => {
+    if (!/\\p{L}{2}|\\p{Script=Han}/u.test(text)) return false;
+    if (byLetters(text) === settings.to.split('-')[0]) return false;
+    // A short link is a menu or a button, not something to read.
+    const link = nodes[0].parentElement.closest('a');
+    if (!link || !nodes.every((node) => !node.data.trim() || link.contains(node))) return true;
+    return Boolean(link.closest('h1, h2, h3, h4')) || text.split(' ').length > 3 || (text.match(/\\p{Script=Han}|[\\u3040-\\u30ff\\uac00-\\ud7af]/gu) || []).length > 7;
+  };
+  const walk = (block) => {
+    let nodes = [];
+    const flush = () => {
+      const run = nodes;
+      nodes = [];
+      while (run.length && !run[run.length - 1].data.trim()) run.pop();
+      while (run.length && !run[0].data.trim()) run.shift();
+      if (!run.length || seen.has(run[0])) return;
+      run.forEach((node) => seen.add(node));
+      const text = textOf(run);
+      if (worth(run, text)) waiting.push({ first: run[0], last: run[run.length - 1], block, text });
+    };
+    const visit = (parent) => {
+      for (const child of parent.childNodes) {
+        if (child.nodeType === 3) nodes.push(child);
+        if (child.nodeType !== 1 || child.classList.contains(MARK)) continue;
+        if (child.localName === 'br') flush();
+        else if (child.matches(SKIP)) flush();
+        else {
+          const { display } = getComputedStyle(child);
+          if (display === 'none') continue;
+          if (display.startsWith('inline') || display === 'contents') visit(child);
+          else {
+            flush();
+            walk(child);
+          }
+        }
+      }
+    };
+    visit(block);
+    flush();
+  };
+  const scan = (el) => {
+    if (el.isConnected && !el.closest(SKIP) && !el.closest('.' + MARK)) walk(el);
+  };
+
+  // ── Translating what is on the screen, and a little further ──
+  let translator = null;
+  let turn = 0; // goes up when you switch it off or choose another language
+  const near = ({ first }) => {
+    const range = document.createRange();
+    range.selectNodeContents(first);
+    const box = range.getBoundingClientRect();
+    return (box.width || box.height) && box.bottom > -innerHeight * 0.5 && box.top < innerHeight * 2;
+  };
+  const show = ({ last, block }, text) => {
+    // Behind the whole link or bold word, not inside it.
+    let end = last;
+    while (end.parentElement && end.parentElement !== block && !end.parentElement.querySelector(BREAKS)) end = end.parentElement;
+    const line = document.createElement('span');
+    line.className = MARK + ' notranslate';
+    line.lang = settings.to;
+    line.dir = 'auto';
+    line.style.cssText = 'display:block;margin:.15em 0 .5em;opacity:.78;white-space:normal';
+    line.textContent = text;
+    end.after(line);
+  };
+  let busy = false;
+  const work = async () => {
+    if (busy || !translator) return;
+    busy = true;
+    const mine = turn;
+    try {
+      while (mine === turn) {
+        waiting = waiting.filter(({ first, last }) => first.isConnected && last.isConnected);
+        const batch = waiting.filter(near).slice(0, 10);
+        if (!batch.length) break;
+        const taken = new Set(batch);
+        waiting = waiting.filter((piece) => !taken.has(piece));
+        const done = [];
+        for (const piece of batch) {
+          try {
+            done.push([piece, await translator.translate(piece.text)]);
+          } catch (error) {
+            console.warn('[Injector] Translate:', error);
+          }
+          if (mine !== turn) return;
+        }
+        // All at once, so that the page moves once and not ten times.
+        done.forEach(([piece, text]) => {
+          if (piece.last.isConnected && text && text.trim() !== piece.text) show(piece, text);
+        });
+      }
+    } finally {
+      busy = false;
+      if (mine !== turn) work();
+    }
+  };
+
+  // Chapters and comments that arrive later.
+  let added = new Set();
+  let timer = 0;
+  const watcher = new MutationObserver((changes) => {
+    changes.forEach((change) => change.addedNodes.forEach((node) => {
+      if (node.nodeType === 1 ? !node.classList.contains(MARK) : node.nodeType === 3 && node.data.trim()) added.add(change.target);
+    }));
+    if (!added.size || timer) return;
+    timer = setTimeout(() => {
+      timer = 0;
+      const fresh = [...added];
+      added = new Set();
+      fresh.filter((el) => el.nodeType === 1 && !fresh.some((other) => other !== el && other.contains(el))).forEach(scan);
+      work();
+    }, 400);
+  });
+
+  const stop = () => {
+    turn++;
+    watcher.disconnect();
+    clearTimeout(timer);
+    timer = 0;
+    added = new Set();
+    waiting = [];
+    seen = new WeakSet();
+    translator?.destroy?.();
+    translator = null;
+    document.querySelectorAll('.' + MARK).forEach((el) => el.remove());
+  };
+
+  const start = async () => {
+    stop();
+    const mine = turn;
+    if (!('Translator' in self)) {
+      throw new Error(isSecureContext ? 'This needs Chrome 138 or newer on a computer.' : 'Chrome only translates on pages that start with https.');
+    }
+    walk(document.body);
+    if (!waiting.length) {
+      const read = document.body.innerText.trim();
+      if (read && byLetters(read.slice(0, 3000)) === settings.to.split('-')[0]) throw new Error('This page is already in ' + nameOf(settings.to) + '.');
+    }
+    const from = settings.from === 'auto' ? await guess(waiting.slice(0, 40).map((piece) => piece.text).join('\\n').slice(0, 3000)) : settings.from;
+    if (from === settings.to) throw new Error('This page is already in ' + nameOf(from) + '. If not, choose its language.');
+    const pair = { sourceLanguage: from, targetLanguage: settings.to };
+    const names = nameOf(from) + ' to ' + nameOf(settings.to);
+    if ((await Translator.availability(pair)) === 'unavailable') throw new Error('Chrome cannot translate ' + names + ' on this computer.');
+    let loading = null;
+    let made;
+    try {
+      made = await Translator.create({
+        ...pair,
+        monitor: (watch) => watch.addEventListener('downloadprogress', ({ loaded }) => {
+          if (loaded < 1 && !loading) loading = toast('Getting ' + names + ' for Chrome. Only the first time.', { seconds: 120 });
+        }),
+      });
+    } finally {
+      loading?.close();
+    }
+    if (mine !== turn) return made.destroy?.();
+    translator = made;
+    watcher.observe(document.body, { childList: true, subtree: true });
+    work();
+  };
+
+  // ── Window ──
+  const list = LANGUAGES.map((code) => [code, nameOf(code)]).sort((a, b) => a[1].localeCompare(b[1]));
+  const save = () => { try { localStorage.setItem(STORE, JSON.stringify(settings)); } catch (e) {} };
+  const open = () => panel({
+    title: 'Translate side by side',
+    text: 'Puts the translation under each paragraph. Chrome translates on this computer, so the text is sent nowhere.',
+    fields: {
+      from: { label: 'The page is in', type: 'select', options: [['auto', 'Find out by itself'], ...list], value: settings.from },
+      to: { label: 'Translate to', type: 'select', options: list, value: settings.to },
+      always: { label: 'Always translate this website', type: 'checkbox', value: settings.always },
+    },
+    buttons: {
+      Translate: async (values, window) => {
+        settings = values;
+        save();
+        window.say('One moment…');
+        await start();
+        window.close();
+      },
+      'Remove translation': (values, window) => {
+        settings = { ...values, always: false };
+        save();
+        stop();
+        window.close();
+      },
+    },
+  });
+
+  window.__injectorTranslate = open;
+  let still = 0;
+  window.addEventListener('scroll', () => {
+    if (!translator || still) return;
+    still = setTimeout(() => { still = 0; work(); }, 150);
+  }, { passive: true, capture: true });
+  if (manual) open();
+  else if (settings.always) {
+    start().catch((error) => {
+      // Chrome wants a click before it downloads a language.
+      if (error.name === 'NotAllowedError') toast('Translate this page?', { button: 'Translate', run: start, seconds: 15 });
+      else if (!/already in/.test(error.message)) console.warn('[Injector] Translate:', error);
+    });
+  }
+})();`,
+  },
+
   blockNewWindows: {
     name: "Block New Windows & Tabs",
     description:
@@ -2852,10 +3126,10 @@ const SCRIPT_TEMPLATES = {
   youtubeAmbientLight: {
     name: "YouTube: Ambient Light",
     description:
-      "Lets the colours of the video glow across the page around it, like a light behind a TV. Set the strength and reach on the page.",
+      "Fills the whole page with the colours of the video, like a light behind a TV. Set the strength and reach on the page.",
     category: "Video",
     site: "*.youtube.com",
-    version: 1,
+    version: 2,
     verified: true,
     code: `(function youtubeAmbientLight() {
   'use strict';
@@ -2863,8 +3137,8 @@ const SCRIPT_TEMPLATES = {
   // How it starts. Run in the popup opens a window to change this on the page.
   const START = {
     on: true,
-    strength: 80,   // 20 to 100
-    size: 60,       // how far the light reaches, 10 to 100
+    strength: 100,  // 20 to 100
+    size: 100,      // how far the light reaches, 10 to 100 (the whole window)
     dark: true,     // switch the page to YouTube's dark colours while watching
   };
 
@@ -2898,14 +3172,20 @@ const SCRIPT_TEMPLATES = {
   const rules = new CSSStyleSheet();
   rules.replaceSync(\`
     ytd-watch-flexy { position: relative; isolation: isolate; }
-    #injector-ambient { position: absolute; inset: 0; z-index: -1; overflow-x: clip; pointer-events: none; }
-    #injector-ambient canvas { position: absolute; transform-origin: center; }
+    #injector-ambient { position: fixed; inset: 0; z-index: -1; overflow: hidden; pointer-events: none; }
+    #injector-ambient canvas { position: absolute; }
     #cinematics, #cinematics-container { display: none !important; }
     /* Let the light through beside a video that does not fill the player. */
     ytd-watch-flexy:not([fullscreen]) :is(#full-bleed-container, #movie_player) { background: transparent !important; }
     /* YouTube fixes this text colour when the page loads, for the light page. */
     html[data-injector-dark] .ytSpecButtonShapeNextMono.ytSpecButtonShapeNextFilled { color: #0f0f0f !important; }
+    /* Grey text gets lost on strong colours. */
+    html[dark] ytd-watch-flexy :is(.ytContentMetadataViewModelMetadataText, #owner-sub-count, #published-time-text a, #vote-count-middle, #placeholder-area, #metadata-line span) { color: #f1f1f1 !important; }
+    html[dark] ytd-watch-flexy .ytAttributedStringLinkInheritColor { color: inherit !important; }
+    html[dark] ytd-watch-flexy .ytAttributedStringLinkCallToActionColor { color: #9fd0ff !important; }
+    html[dark] ytd-watch-flexy :is(#below, #secondary) { text-shadow: 0 0 3px rgb(0 0 0 / .75), 0 1px 2px rgb(0 0 0 / .6); }
     html[data-injector-top] #masthead-container :is(#background, #frosted-glass) { opacity: 0 !important; }
+    html[dark]:not([data-injector-top]) #masthead-container #background { background: rgb(0 0 0 / .35) !important; backdrop-filter: blur(24px); }
   \`);
 
   // Films often carry black bars inside the picture. Leave those out, or the
@@ -2942,18 +3222,21 @@ const SCRIPT_TEMPLATES = {
   const place = () => {
     const player = document.getElementById('movie_player');
     if (!player) return;
-    const a = player.getBoundingClientRect();
-    const b = layer.getBoundingClientRect();
+    // From a glow around the player to the picture stretched over the whole
+    // window. It hangs over the edges, where a blur would fade out.
+    const { left, top, right, bottom } = player.getBoundingClientRect();
     const reach = settings.size / 100;
-    const blur = Math.round(30 + 110 * reach);
+    const blur = Math.round(24 + 26 * reach);
+    const over = blur * 2;
+    const mix = (near, far) => near + (far - near) * reach;
+    const box = { left: mix(left, -over), top: mix(top, -over), right: mix(right, innerWidth + over), bottom: mix(bottom, innerHeight + over) };
     const style = canvas.style;
-    style.left = a.left - b.left + 'px';
-    style.top = a.top - b.top + 'px';
-    style.width = a.width + 'px';
-    style.height = a.height + 'px';
+    style.left = box.left + 'px';
+    style.top = box.top + 'px';
+    style.width = box.right - box.left + 'px';
+    style.height = box.bottom - box.top + 'px';
     style.opacity = String(settings.strength / 100);
-    style.filter = 'blur(' + blur + 'px) saturate(1.7)';
-    style.transform = 'scale(' + (1 + 0.6 * reach) + ', ' + (1 + 0.7 * reach) + ')';
+    style.filter = 'blur(' + blur + 'px) saturate(1.5)';
     root.toggleAttribute('data-injector-top', scrollY < 8);
   };
   const setActive = (on) => {
@@ -3073,6 +3356,186 @@ const SCRIPT_TEMPLATES = {
   window.addEventListener('scroll', () => { if (active) place(); }, { passive: true });
   check();
   requestAnimationFrame(draw);
+})();`,
+  },
+
+  youtubeSkipSponsors: {
+    name: "YouTube: Skip Sponsors",
+    description:
+      "Jumps over the advertising that people read out in their videos. If you like, also over intros, end cards and “like and subscribe”. Uses SponsorBlock data from https://sponsor.ajay.app/",
+    category: "Video",
+    site: "*.youtube.com",
+    version: 1,
+    verified: true,
+    code: `(function youtubeSkipSponsors() {
+  'use strict';
+
+  // What to skip at the start. Run in the popup opens a window to change this.
+  const START = {
+    sponsor: true,       // paid advertising read by the author
+    selfpromo: true,     // own shop, own course, "support me on ..."
+    interaction: false,  // "like and subscribe"
+    intro: false,        // opening without content
+    outro: false,        // end cards and credits
+    preview: false,      // what happened before, what comes later
+    music_offtopic: false, // talking in a music video
+  };
+  const NAMES = {
+    sponsor: ['Sponsor', '#00d400'],
+    selfpromo: ['Self-promotion', '#ffff00'],
+    interaction: ['Like and subscribe', '#cc00ff'],
+    intro: ['Intro', '#00ffff'],
+    outro: ['End cards', '#0202ed'],
+    preview: ['Preview or recap', '#008fd6'],
+    music_offtopic: ['Talking in a music video', '#ff9900'],
+  };
+  // Viewers mark these parts. Uses SponsorBlock data licensed under
+  // CC BY-NC-SA 4.0 from https://sponsor.ajay.app/
+  const API = 'https://sponsor.ajay.app/api/skipSegments/';
+
+  const manual = typeof injectorRun !== 'undefined' && injectorRun.manual;
+  if (window.__injectorSponsors) {
+    if (manual) window.__injectorSponsors();
+    return;
+  }
+  const { panel, toast } = Injector.ui;
+
+  const STORE = 'injector-skip-sponsors';
+  const from = JSON.stringify(START); // editing START above wins over what was saved
+  let settings = { ...START };
+  try {
+    const saved = JSON.parse(localStorage.getItem(STORE));
+    if (saved && saved.from === from) settings = { ...START, ...saved.settings };
+  } catch (e) {}
+
+  // ── Which parts this video has ──
+  let id = '';
+  let all = [];       // every part people marked in this video
+  let fresh = false;  // the answer has just arrived, perhaps in the middle of a part
+  let state = '';     // for the window: what we know about this video
+  const known = new Map();
+  const load = async (videoId) => {
+    if (known.has(videoId)) return known.get(videoId);
+    // Only the first letters of a fingerprint are sent. Many videos share them,
+    // so the service does not learn which one you watch.
+    const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(videoId));
+    const print = [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('').slice(0, 5);
+    const query = new URLSearchParams({ categories: JSON.stringify(Object.keys(NAMES)), actionTypes: '["skip"]' });
+    const reply = await fetch(API + print + '?' + query, { credentials: 'omit', referrerPolicy: 'no-referrer', signal: AbortSignal.timeout(15000) });
+    if (!reply.ok && reply.status !== 404) throw new Error('SponsorBlock answered ' + reply.status);
+    const list = reply.ok ? await reply.json() : []; // 404: nobody marked anything
+    const parts = (list.find((video) => video.videoID === videoId)?.segments || [])
+      .map((part) => ({ start: part.segment[0], end: part.segment[1], kind: part.category, length: part.videoDuration }))
+      .filter((part) => NAMES[part.kind] && part.end > part.start);
+    known.set(videoId, parts);
+    return parts;
+  };
+
+  const player = () => document.getElementById('movie_player');
+  const currentId = () => {
+    try {
+      const data = player()?.getVideoData?.();
+      if (data?.video_id) return data.video_id;
+    } catch (e) {}
+    return location.pathname === '/watch' ? new URLSearchParams(location.search).get('v') || '' : '';
+  };
+  const inAd = () => Boolean(player()?.classList.contains('ad-showing'));
+  // A video that was cut again after people marked it no longer fits the times.
+  const fits = (part, video) => !part.length || !Number.isFinite(video.duration) || Math.abs(part.length - video.duration) < 3;
+  const wanted = (video) => all.filter((part) => settings[part.kind] && !part.kept && fits(part, video));
+
+  // ── Skipping ──
+  const time = (seconds) => Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0');
+  let note = null;
+  const onTime = (event) => {
+    const video = event.target;
+    if (!all.length || video.paused || inAd() || !player()?.contains(video) || currentId() !== id) return;
+    const now = video.currentTime;
+    // Only from the start of a part. If you jump into the middle, you want to see it.
+    const reach = fresh ? Infinity : 1.5 * Math.max(1, video.playbackRate);
+    fresh = false;
+    const part = wanted(video).find((p) => now >= p.start && now < p.end - 0.3 && now - p.start < reach);
+    if (!part) return;
+    video.currentTime = Math.min(part.end, video.duration || part.end);
+    note?.close();
+    note = toast('Skipped: ' + NAMES[part.kind][0] + ' (' + time(part.end - part.start) + ')', {
+      button: 'Watch it',
+      run: () => {
+        part.kept = true; // not again in this video
+        video.currentTime = part.start;
+      },
+      seconds: 6,
+    });
+  };
+  // These events do not bubble, but they can be caught on the way down.
+  document.addEventListener('timeupdate', onTime, true);
+
+  // ── Coloured marks on the time bar ──
+  const marks = document.createElement('div');
+  marks.id = 'injector-sponsor-marks';
+  marks.style.cssText = 'position:absolute;inset:0;z-index:45;pointer-events:none';
+  const draw = () => {
+    const bar = player()?.querySelector('.ytp-progress-bar');
+    const video = player()?.querySelector('video');
+    if (!bar || !video || inAd() || !(video.duration > 0)) return marks.replaceChildren();
+    if (marks.parentElement !== bar) bar.append(marks);
+    marks.replaceChildren(...wanted(video).map((part) => {
+      const mark = document.createElement('span');
+      const left = (part.start / video.duration) * 100;
+      mark.style.cssText = 'position:absolute;top:0;height:100%;opacity:.8;left:' + left + '%;width:' + Math.min(100 - left, ((part.end - part.start) / video.duration) * 100) + '%;background:' + NAMES[part.kind][1];
+      return mark;
+    }));
+  };
+
+  const check = async () => {
+    const now = currentId();
+    if (now !== id) {
+      id = now;
+      all = [];
+      state = now ? 'Looking up this video…' : '';
+      marks.replaceChildren();
+      if (!now) return;
+      try {
+        const parts = await load(now);
+        if (id !== now) return; // you went on to another video
+        all = parts.map((part) => ({ ...part }));
+        fresh = true;
+        state = all.length ? '' : 'Nobody has marked anything in this video yet.';
+      } catch (error) {
+        if (id !== now) return;
+        state = 'Could not reach SponsorBlock. Next try in a minute.';
+        console.warn('[Injector] Skip Sponsors:', error);
+        setTimeout(() => { if (id === now) id = ''; }, 60000);
+      }
+    }
+    draw();
+  };
+
+  // ── Window ──
+  const about = () => {
+    if (!id) return 'Open a video to see what is marked in it.';
+    if (state) return state;
+    return 'In this video: ' + all.map((part) => NAMES[part.kind][0] + ' ' + time(part.start) + '–' + time(part.end)).join(', ') + '.';
+  };
+  const open = () => panel({
+    title: 'Skip Sponsors',
+    text: about() + '\\nUses SponsorBlock data from https://sponsor.ajay.app/',
+    fields: Object.fromEntries(Object.entries(NAMES).map(([kind, [label]]) => [kind, { label, type: 'checkbox', value: settings[kind] }])),
+    buttons: {
+      Save: (values, window) => {
+        settings = values;
+        try { localStorage.setItem(STORE, JSON.stringify({ from, settings })); } catch (e) {}
+        draw();
+        window.close();
+      },
+    },
+  });
+
+  window.__injectorSponsors = open;
+  if (manual) open();
+  setInterval(check, 1000);
+  window.addEventListener('yt-navigate-finish', check);
+  check();
 })();`,
   },
 

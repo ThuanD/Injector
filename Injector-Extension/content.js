@@ -64,6 +64,7 @@ class ScriptRunner {
   }
 
   runScripts() {
+    if (this.orphaned) return;
     if (!this.autoRun) {
       this.log("Auto-run is off, nothing started");
       return;
@@ -111,7 +112,16 @@ class ScriptRunner {
     }
   }
 
+  /**
+   * After an update or reload of the extension, tabs that were open keep this
+   * old copy, and every call to the extension fails. The next page gets a new one.
+   */
+  get orphaned() {
+    return !chrome.runtime?.id;
+  }
+
   onUrlChange() {
+    if (this.orphaned) return;
     // A plain #section link is the same page. "#/route" and "#!route" are not.
     const page = (href) => href.replace(/#(?![/!]).*$/, "");
     const changed = page(location.href) !== page(this.lastUrl);
@@ -128,6 +138,7 @@ class ScriptRunner {
   }
 
   executeScript(id) {
+    if (this.orphaned) return;
     const name = this.scripts[id]?.name || id;
     chrome.runtime.sendMessage({ action: "runScript", scriptId: id }, (response) => {
       const error = chrome.runtime.lastError?.message || response?.error;

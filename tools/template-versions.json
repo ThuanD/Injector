@@ -11,6 +11,10 @@
     "version": 2,
     "code": "4162dc2eb6b2e2f3"
   },
+  "translateSideBySide": {
+    "version": 1,
+    "code": "a76b871be8eadcf9"
+  },
   "blockNewWindows": {
     "version": 3,
     "code": "a6354a0482478e32"
@@ -36,8 +40,12 @@
     "code": "75292ca1ed4123e3"
   },
   "youtubeAmbientLight": {
+    "version": 2,
+    "code": "a152bb9385d6e7ca"
+  },
+  "youtubeSkipSponsors": {
     "version": 1,
-    "code": "f703462c78cb87bb"
+    "code": "f453c2ce10779f02"
   },
   "douyinVideoSaver": {
     "version": 1,
